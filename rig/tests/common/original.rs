@@ -1,9 +1,10 @@
 //! Calls the original library, the DLL that `GRANNY_DLL` names.
 
+use std::collections::HashMap;
 use std::ffi::{CStr, CString, c_char, c_void};
 use std::{env, mem, ptr};
 
-use super::Platform;
+use super::{Platform, TypeId, Types};
 
 type Address = *const u8;
 
@@ -132,6 +133,105 @@ impl Original {
             call!(self, "GrannyFreeMemoryWriterBuffer", (buffer => Address) -> ());
         }
         converted
+    }
+}
+
+/// Types
+impl Original {
+    /// The names under which types are exported.
+    pub fn type_names(&self) -> Vec<String> {
+        let word = |at: usize| {
+            u32::from_le_bytes(unsafe { bytes(self.base(at), 4) }.try_into().unwrap()) as usize
+        };
+        let exports = word(word(0x3c) + 0x88);
+        let names = (0..word(exports + 24)).map(|i| word(word(exports + 32) + i * 4));
+        let names =
+            names.map(|at| String::from_utf8(unsafe { text(self.base(at)) }.to_vec()).unwrap());
+        let is_type = |name: &String| {
+            let function = ["GrannyGet", "GrannySet", "GrannyFree"]
+                .iter()
+                .any(|start| name.starts_with(start));
+            name.ends_with("Type") && !function
+        };
+        names.filter(is_type).collect()
+    }
+
+    fn base(&self, at: usize) -> Address {
+        self.0.cast_const().cast::<u8>().wrapping_add(at)
+    }
+
+    pub fn exported_type(&self, name: &str) -> Address {
+        unsafe { pointer(self.address(name).cast()) }
+    }
+
+    /// Writes all types the way the original has them in memory. They are never freed.
+    pub fn copy_types(&self, types: &Types) -> HashMap<TypeId, Address> {
+        let copies: HashMap<_, _> = types
+            .ids()
+            .map(|id| {
+                let size = (types.members(id).len() + 1) * 44;
+                (id, Vec::leak(vec![0u8; size]).as_mut_ptr())
+            })
+            .collect();
+        for (&id, &start) in &copies {
+            for (i, member) in types.members(id).iter().enumerate() {
+                let name = member.name.as_ref().map_or(ptr::null(), |name| {
+                    CString::new(name.as_str()).unwrap().into_raw()
+                });
+                let of = member.of.map_or(ptr::null_mut(), |of| copies[&of]);
+                let mut entry = member.kind.code().to_le_bytes().to_vec();
+                entry.extend((name as usize).to_le_bytes());
+                entry.extend((of as usize).to_le_bytes());
+                entry.extend(member.width.to_le_bytes());
+                entry.extend(member.extra.iter().flat_map(|word| word.to_le_bytes()));
+                unsafe { ptr::copy_nonoverlapping(entry.as_ptr(), start.add(i * 44), entry.len()) };
+            }
+        }
+        copies
+            .into_iter()
+            .map(|(id, at)| (id, at.cast_const()))
+            .collect()
+    }
+
+    pub fn same_types(&self, a: Address, b: Address, names: bool) -> bool {
+        match names {
+            true => {
+                call!(self, "GrannyDataTypesAreEqualWithNames", (a => Address, b => Address) -> bool)
+            }
+            false => call!(self, "GrannyDataTypesAreEqual", (a => Address, b => Address) -> bool),
+        }
+    }
+
+    pub fn begins_with(&self, whole: Address, start: Address, partly: bool) -> Option<usize> {
+        let end = call!(self, "GrannyDataTypeBeginsWith", (whole => Address, start => Address, partly => bool) -> Address);
+        (!end.is_null()).then(|| (end as usize - whole as usize) / 44)
+    }
+
+    pub fn type_size(&self, of: Address) -> usize {
+        call!(self, "GrannyGetTotalObjectSize", (of => Address) -> i32) as usize
+    }
+
+    pub fn type_units(&self, of: Address) -> u32 {
+        call!(self, "GrannyGetObjectMarshalling", (of => Address) -> u32)
+    }
+
+    pub fn is_mixed(&self, units: u32) -> bool {
+        call!(self, "GrannyIsMixedMarshalling", (units => u32) -> bool)
+    }
+
+    pub fn type_has_pointers(&self, of: Address) -> bool {
+        call!(self, "GrannyTypeHasPointers", (of => Address) -> bool)
+    }
+
+    /// Size of one, size of all, how many, units, and whether it has pointers.
+    pub fn member(&self, member: Address) -> (usize, usize, usize, u32, bool) {
+        (
+            call!(self, "GrannyGetMemberUnitSize", (member => Address) -> i32) as usize,
+            call!(self, "GrannyGetMemberTypeSize", (member => Address) -> i32) as usize,
+            call!(self, "GrannyGetMemberArrayWidth", (member => Address) -> i32) as usize,
+            call!(self, "GrannyGetMemberMarshalling", (member => Address) -> u32),
+            call!(self, "GrannyMemberHasPointers", (member => Address) -> bool),
+        )
     }
 }
 

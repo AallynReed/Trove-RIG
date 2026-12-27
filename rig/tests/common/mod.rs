@@ -1,6 +1,6 @@
 #![allow(dead_code)]
 
-use trove_rig::Platform;
+use trove_rig::{Platform, TypeId, Types};
 
 #[cfg(windows)]
 pub mod original;
