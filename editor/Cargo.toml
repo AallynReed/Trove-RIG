@@ -1,0 +1,22 @@
+[package]
+name = "trove-rig-editor"
+version = "0.1.0"
+edition = "2024"
+license = "AGPL-3.0-or-later"
+publish = false
+
+[[bin]]
+name = "trove-rig"
+path = "src/main.rs"
+
+[dependencies]
+bytemuck = { version = "1", features = ["derive"] }
+iced = { version = "0.14", features = ["advanced", "canvas", "svg", "tokio"] }
+rfd = "0.18"
+trove-rig = { path = "../rig" }
+
+[target.'cfg(windows)'.build-dependencies]
+winresource = "0.1"
+
+[dev-dependencies]
+iced_test = "0.14"
