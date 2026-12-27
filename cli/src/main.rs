@@ -5,6 +5,7 @@ mod batch;
 mod bundle;
 mod check;
 mod commands;
+mod exchange;
 mod info;
 mod job;
 mod look;

@@ -5,7 +5,8 @@ use std::fmt::Write;
 use crate::args::{Args, plain};
 use crate::job::Step;
 use crate::{
-    Outcome, batch, bundle, check, info, look, picture, shape, store, strings, tidy, tracks,
+    Outcome, batch, bundle, check, exchange, info, look, picture, shape, store, strings, tidy,
+    tracks,
 };
 
 pub struct Choice {
@@ -388,6 +389,27 @@ pub const ALL: &[Command] = &[
             "A text file with a line for each, such as: GR2 a.gr2, or: GSF b.gsf",
         ),
     ]),
+    whole(
+        "to-scene",
+        "FILE",
+        "Writes everything in a file as plain numbers for the Blender add-on.",
+        exchange::to_scene,
+    )
+    .with(&[
+        OUTPUT,
+        choice(
+            "rate",
+            "NUMBER",
+            "Samples for each second of an animation, or 30",
+        ),
+    ]),
+    whole(
+        "from-scene",
+        "FILE",
+        "Makes a Granny file from what the Blender add-on wrote.",
+        exchange::from_scene,
+    )
+    .with(&[OUTPUT]),
     whole(
         "warn-scale-shear",
         "FILE...",

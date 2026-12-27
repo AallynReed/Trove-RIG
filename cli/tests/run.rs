@@ -163,3 +163,94 @@ fn collects_pictures() {
         1
     );
 }
+
+/// Puts a scene together like the Blender add-on does: numbers as 4 bytes each after the text.
+fn exchange(text: &str, numbers: &[&[f32]], places: &[&[i32]]) -> Vec<u8> {
+    let mut lists: Vec<Vec<u8>> = Vec::new();
+    lists.extend(
+        numbers
+            .iter()
+            .map(|list| list.iter().flat_map(|n| n.to_le_bytes()).collect()),
+    );
+    lists.extend(
+        places
+            .iter()
+            .map(|list| list.iter().flat_map(|n| n.to_le_bytes()).collect()),
+    );
+    let (mut text, mut data) = (text.to_string(), Vec::new());
+    for (i, list) in lists.iter().enumerate() {
+        let place = format!(r#"{{"at": {}, "count": {}}}"#, data.len(), list.len() / 4);
+        text = text.replace(&format!("${i}$"), &place);
+        data.extend(list);
+    }
+    while !text.len().is_multiple_of(4) {
+        text.push(' ');
+    }
+    let size = u32::try_from(text.len()).unwrap().to_le_bytes();
+    [b"TRIGSCN1", &size[..], text.as_bytes(), &data].concat()
+}
+
+#[test]
+fn trades_scenes() {
+    let folder = Folder::new("scenes");
+    let still = r#""position": [0, 0, 0], "orientation": [0, 0, 0, 1], "scale_shear": [1, 0, 0, 0, 1, 0, 0, 0, 1]"#;
+    let text = r#"{
+        "blender": "5.3.1", "source": "a.blend", "tangents": false,
+        "axes": {"units_per_meter": 100, "right": [1, 0, 0], "up": [0, 1, 0], "back": [0, 0, 1]},
+        "precision": {"position": 0.001, "turn": 0.1, "size": 0.001},
+        "textures": [], "materials": [{"name": "Red", "texture": null}],
+        "skeletons": [{"name": "Rig", "bones": [{"name": "Root", "parent": null, STILL}]}],
+        "meshes": [{
+            "name": "Flag", "materials": [0], "bones": ["Root"], "positions": $0$, "corners": $5$,
+            "triangle_materials": $6$, "normals": $1$, "colors": [], "coordinates": [{"name": "map", "values": $2$}],
+            "bones_per_point": 1, "point_bones": $7$, "point_weights": $3$,
+            "shapes": [{"name": "Wide", "positions": $4$, "normals": $1$}]
+        }],
+        "models": [{"name": "Rig", "skeleton": 0, "placement": {STILL}, "meshes": [0]}],
+        "animations": []
+    }"#
+    .replace("STILL", still);
+    let points = [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 2.0];
+    let wide = [0.0, 0.0, 0.0, 3.0, 0.0, 0.0, 0.0, 0.0, 2.0];
+    let normals = [0.0, -1.0, 0.0].repeat(3);
+    let coordinates = [0.0, 1.0, 1.0, 1.0, 0.0, 0.0];
+    let numbers: [&[f32]; 5] = [&points, &normals, &coordinates, &[1.0; 3], &wide];
+    let data = exchange(&text, &numbers, &[&[0, 1, 2], &[0], &[0; 3]]);
+    fs::write(folder.0.join("a.scene"), &data).unwrap();
+
+    assert_eq!(folder.code("from-scene a.scene --output a.gr2"), 0);
+    let scene = folder.scene("a.gr2");
+    let mesh = &scene.meshes[0];
+    let vertices = &scene.vertices[mesh.vertices.unwrap()].rows;
+    let mut found = vertices.floats::<3>("Position").unwrap();
+    found.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    for (found, wanted) in found
+        .iter()
+        .zip([[0.0; 3], [0.0, 200.0, 0.0], [100.0, 0.0, 0.0]])
+    {
+        assert!(found.iter().zip(wanted).all(|(a, b)| (a - b).abs() < 1e-3));
+    }
+    // Morphs have all that the mesh has.
+    let morph = &scene.vertices[mesh.morphs[0].vertices.unwrap()].rows;
+    assert!(morph.floats::<2>("TextureCoordinates0").is_some());
+
+    assert_eq!(folder.code("to-scene a.gr2 --output b.scene"), 0);
+    let back = fs::read(folder.0.join("b.scene")).unwrap();
+    assert!(back.starts_with(b"TRIGSCN1"));
+
+    for (name, broken) in [
+        ("short", data[..data.len() - 4].to_vec()),
+        ("cut", data[..40].to_vec()),
+        ("other", b"TRIGSCN9".to_vec()),
+        (
+            "far",
+            exchange(&text, &numbers, &[&[0, 1, 9], &[0], &[0; 3]]),
+        ),
+    ] {
+        fs::write(folder.0.join(name), broken).unwrap();
+        let said = folder.run(&format!("from-scene {name} --output c.gr2"));
+        assert_eq!(said.status.code(), Some(1), "{name}");
+        assert!(said.stderr.starts_with(b"error: "), "{name}");
+    }
+    assert!(!folder.names().contains(&"c.gr2".to_string()));
+}
