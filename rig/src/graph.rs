@@ -7,6 +7,7 @@ use crate::extra::Extra;
 
 mod file;
 mod parts;
+pub mod play;
 mod value;
 
 pub use parts::*;

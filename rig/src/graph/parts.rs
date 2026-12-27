@@ -445,6 +445,17 @@ pub struct StoredPose {
     pub threshold: f32,
 }
 
+impl StoredPose {
+    pub fn pose(&self) -> crate::pose::Pose {
+        let mut pose = crate::pose::Pose::new(self.bones.len());
+        pose.least_weight = self.threshold;
+        for (bone, stored) in pose.bones_mut().iter_mut().zip(&self.bones) {
+            (bone.weight, bone.local) = (stored.weight, stored.transform);
+        }
+        pose
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct StoredBone {
     pub weight: f32,

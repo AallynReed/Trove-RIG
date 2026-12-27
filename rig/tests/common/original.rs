@@ -11,11 +11,15 @@ type Address = *const u8;
 #[link(name = "kernel32")]
 unsafe extern "system" {
     fn LoadLibraryA(name: *const c_char) -> *mut c_void;
+    fn VirtualProtect(at: *mut c_void, size: usize, kind: u32, before: *mut u32) -> i32;
     fn GetProcAddress(module: *mut c_void, name: *const c_char) -> *const c_void;
 }
 
 /// Where version 2.11.8.0 for x64 has its converter.
 const CONVERT: usize = 0x2dba0;
+
+/// Where it keeps the last two knots of a curve apart.
+const LAST_KNOTS: usize = 0x1c09a;
 
 pub struct Original(*mut c_void);
 
@@ -58,6 +62,31 @@ impl Original {
         let address = unsafe { GetProcAddress(self.0, name.as_ptr()) };
         assert!(!address.is_null(), "no function {name:?}");
         address
+    }
+
+    /// For a curve that also goes on before its start, the original takes the wrong knots for the last two. One of them isn't
+    /// set yet, so the result depends on what is left in memory. This makes it take the right ones.
+    pub fn mend_last_knots(&self) {
+        const MENDED: [u8; 33] = [
+            0x42, 0x8d, 0x04, 0x3b, // lea eax, [rbx+r15]
+            0x49, 0x8d, 0x04, 0x86, // lea rax, [r14+rax*4]
+            0xf3, 0x0f, 0x10, 0x40, 0xfc, // movss xmm0, [rax-4]
+            0x0f, 0x2e, 0x40, 0xf8, // ucomiss xmm0, [rax-8]
+            0x75, 0x0e, // jne past the end
+            0xf3, 0x0f, 0x58, 0x05, 0x2f, 0x2f, 0x07, 0x00, // addss xmm0, 1e-5
+            0xf3, 0x0f, 0x11, 0x40, 0xfc, // movss [rax-4], xmm0
+            0x90,
+        ];
+        let at = unsafe { self.0.byte_add(LAST_KNOTS) }.cast::<[u8; 33]>();
+        let mut before = 0;
+        let good = unsafe { VirtualProtect(at.cast(), MENDED.len(), 0x40, &mut before) };
+        assert_ne!(good, 0);
+        let old = unsafe { at.read_unaligned() };
+        assert_eq!(
+            old[18..26],
+            [0xf3, 0x0f, 0x58, 0x05, 0x30, 0x2f, 0x07, 0x00]
+        );
+        unsafe { at.write_unaligned(MENDED) };
     }
 
     pub fn checksum_matches(&self, data: &[u8]) -> bool {
@@ -557,6 +586,10 @@ impl Loaded<'_> {
         };
         call!(self.original, "GrannyGetDataTreeFromFile", (self.file => Address, &mut root => *mut Variant) -> ());
         root
+    }
+
+    pub fn file(&self) -> Address {
+        self.file
     }
 
     pub fn type_tag(&self) -> u32 {

@@ -104,7 +104,8 @@ fn compare(
     let on = (0..curve.len())
         .step_by(curve.len() / 16 + 1)
         .map(|i| curve.knot(i));
-    for time in between.chain(on) {
+    let near = (1..6).map(|i| end * 1e-5 * 4f32.powi(i));
+    for time in between.chain(on).chain(near) {
         if !curve.is_identity()
             && !curve.is_constant()
             && theirs.find_knot(time) != curve.find_knot(time) as i32
@@ -122,6 +123,7 @@ fn compare(
             [at.loops_before, at.loops_after] = loops;
             let mut out = vec![0.0; dimension];
             curve.sample(&at, &mut out);
+            fill_stack();
             let theirs = theirs.sample(time, duration, loops, &nothing);
             totals.samples += 1;
             if theirs.iter().any(|value| value.is_nan()) {
@@ -137,6 +139,13 @@ fn compare(
         }
     }
     Ok(())
+}
+
+/// The original looks at a knot it hasn't set yet when a curve goes on past both ends. This leaves something there that is
+/// no knot.
+#[inline(never)]
+fn fill_stack() {
+    std::hint::black_box(&mut [9.0f32; 4096]);
 }
 
 /// Every curve of every file: what is in it, and its values at some times.

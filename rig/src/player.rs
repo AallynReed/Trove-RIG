@@ -215,8 +215,36 @@ impl Playing {
         locals
     }
 
+    /// Adds this to the first `bones` of a pose. `of` says which bone of the skeleton each is.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn add(
+        &self,
+        skeleton: &Skeleton,
+        pose: &mut Pose,
+        weight: f32,
+        at: &Moment,
+        bones: usize,
+        of: impl Fn(usize) -> usize,
+        lod: &Lod,
+    ) {
+        let mirror = self.mirror.as_ref();
+        let mirrored = mirror.map(|mirror| self.mirrored(mirror, skeleton, at, weight, lod));
+        for i in 0..bones {
+            let bone = of(i);
+            let Some((weight, bound)) = self.weight(bone, weight) else {
+                continue;
+            };
+            let (local, side) = match &mirrored {
+                Some(locals) => (locals[bone], Side::Rest),
+                None => (self.sample(bone, bound, at, lod), bound.side),
+            };
+            let local = self.rebased(bone, local);
+            pose.add(i, weight, side, &skeleton.bones[bone].local, &local);
+        }
+    }
+
     /// How the model moves and turns between two times, by so much weight.
-    fn movement(&self, from: f32, to: f32, duration: f32, weight: f32) -> [[f32; 3]; 2] {
+    pub(crate) fn movement(&self, from: f32, to: f32, duration: f32, weight: f32) -> [[f32; 3]; 2] {
         let group = self.group();
         let Some(bound) = self.binding.bones.first().and_then(Option::as_ref) else {
             return [[0.0; 3]; 2];
@@ -314,22 +342,7 @@ impl Layer {
         match &self.source {
             Source::Animation(playing) => {
                 let at = self.moment(&playing.animation);
-                let mirrored = playing
-                    .mirror
-                    .as_ref()
-                    .map(|mirror| playing.mirrored(mirror, skeleton, &at, weight, lod));
-                for i in 0..bones {
-                    let bone = of(i);
-                    let Some((weight, bound)) = playing.weight(bone, weight) else {
-                        continue;
-                    };
-                    let (local, side) = match &mirrored {
-                        Some(locals) => (locals[bone], Side::Rest),
-                        None => (playing.sample(bone, bound, &at, lod), bound.side),
-                    };
-                    let local = playing.rebased(bone, local);
-                    pose.add(i, weight, side, &skeleton.bones[bone].local, &local);
-                }
+                playing.add(skeleton, pose, weight, &at, bones, of, lod);
             }
             Source::Pose { pose: from, mask } => {
                 for i in 0..bones {
