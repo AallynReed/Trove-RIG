@@ -41,13 +41,6 @@ impl PixelLayout {
         self
     }
 
-    /// The same with red and blue swapped.
-    pub fn swapped(mut self) -> Self {
-        self.shifts.swap(0, 2);
-        self.bits.swap(0, 2);
-        self
-    }
-
     /// A pixel in another layout. Colors lose their lowest bits or get zeros there.
     pub fn convert(&self, pixel: u32, to: &Self) -> u32 {
         let mut new = 0;

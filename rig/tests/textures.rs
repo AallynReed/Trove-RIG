@@ -477,3 +477,76 @@ fn refuses_wrong_pictures() {
     assert!(pack([4, 4]).is_err());
     assert!(pack([0, 4]).is_err());
 }
+
+#[test]
+#[ignore = "needs GRANNY_DLL"]
+fn lays_pixels_out_like_the_original() {
+    let original = Original::load();
+    let mut check = Check::default();
+    let mut random = common::random(21);
+    let rgba = PixelLayout::rgba as fn([i32; 4]) -> PixelLayout;
+    let bgra = PixelLayout::bgra as fn([i32; 4]) -> PixelLayout;
+    for (name, order, bits) in [
+        ("RGB555", rgba, [5, 5, 5, 0]),
+        ("RGB565", rgba, [5, 6, 5, 0]),
+        ("RGBA5551", rgba, [5, 5, 5, 1]),
+        ("RGBA4444", rgba, [4; 4]),
+        ("RGB888", rgba, [8, 8, 8, 0]),
+        ("RGBA8888", rgba, [8; 4]),
+        ("BGR555", bgra, [5, 5, 5, 0]),
+        ("BGR565", bgra, [5, 6, 5, 0]),
+        ("BGRA5551", bgra, [5, 5, 5, 1]),
+        ("BGRA4444", bgra, [4; 4]),
+        ("BGR888", bgra, [8, 8, 8, 0]),
+        ("BGRA8888", bgra, [8; 4]),
+    ] {
+        let theirs = layout_at(pointer_at(
+            original.address(&format!("Granny{name}PixelFormat")).cast(),
+            0,
+        ));
+        let mut own = order(bits);
+        if bits[3] == 0 {
+            own.shifts[3] = 0;
+        }
+        check.that("named", own == theirs, || {
+            format!("{name}: {own:?} instead of {theirs:?}")
+        });
+    }
+    for case in 0..100_000 {
+        check.place = format!("case {case}");
+        let mut some = || {
+            let bits: [i32; 4] = std::array::from_fn(|_| (random() * 9.0) as i32);
+            let mut order = [0, 1, 2, 3];
+            (1..4).for_each(|i| order.swap(i, (random() * (i + 1) as f32) as usize));
+            let own = PixelLayout::ordered(bits, order);
+            let mut theirs = [0i32; 9];
+            let numbers = order.map(|i| i as i32);
+            call!(&original, "GrannySetStockSpecification", (
+                theirs.as_mut_ptr() => *mut i32, bits.as_ptr() => *const i32, numbers.as_ptr() => *const i32
+            ) -> ());
+            check.that("ordered", words(&own) == theirs, || {
+                format!("{own:?} instead of {theirs:?}")
+            });
+            own
+        };
+        let (from, to) = (some(), some());
+        let pixel = (random() * 65536.0) as u32 | ((random() * 65536.0) as u32) << 16;
+        let kept = |layout: &PixelLayout| (u64::MAX >> (64 - layout.bytes * 8).min(63)) as u32;
+        if from.bytes == 0 || to.bytes == 0 {
+            continue;
+        }
+        let (old, mut new) = ((pixel & kept(&from)).to_le_bytes(), [0u8; 4]);
+        call!(&original, "GrannyConvertPixelFormat", (
+            1 => i32, 1 => i32, words(&from).as_ptr() => *const i32, from.bytes => i32, old.as_ptr() => Address,
+            words(&to).as_ptr() => *const i32, to.bytes => i32, new.as_mut_ptr() => *mut u8
+        ) -> ());
+        let own = from.convert(u32::from_le_bytes(old), &to) & kept(&to);
+        let theirs = u32::from_le_bytes(new);
+        check.that("converted", own == theirs, || {
+            format!("{own:#x} instead of {theirs:#x}: {from:?} {to:?}")
+        });
+        let alpha = call!(&original, "GrannyPixelLayoutHasAlpha", (words(&to).as_ptr() => *const i32) -> bool);
+        check.that("alpha", alpha == to.has_alpha(), || format!("{to:?}"));
+    }
+    check.finish();
+}
