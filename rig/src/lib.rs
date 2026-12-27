@@ -1,6 +1,7 @@
 //! Reads Granny 3D files, format revisions 6 and 7, and converts what is in them.
 
 pub mod animation;
+pub mod axes;
 pub mod build;
 pub mod checksum;
 pub mod compression;

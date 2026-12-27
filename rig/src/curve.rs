@@ -315,6 +315,21 @@ impl Curve {
         done
     }
 
+    /// Changes all controls, and packs them the same way as before.
+    pub fn map<const N: usize>(
+        &mut self,
+        change: impl Fn(&[f32; N]) -> [f32; N],
+    ) -> Result<(), FileError> {
+        assert_eq!(self.dimension, N);
+        for control in self.controls.as_chunks_mut().0 {
+            *control = change(control);
+        }
+        if !self.packing.stored.is_empty() || self.format.stored() != Kind::F32 {
+            *self = self.to_format(self.format)?;
+        }
+        Ok(())
+    }
+
     /// Writes the curve, for a `Curve2` to refer to.
     pub fn write(&self, out: &mut Builder, types: &Types) -> Result<Made, FileError> {
         let name = format!("CurveData{}", TYPE_NAMES[self.format as usize]);
