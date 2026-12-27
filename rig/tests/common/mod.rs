@@ -1,0 +1,30 @@
+#![allow(dead_code)]
+
+use std::path::{Path, PathBuf};
+use std::{env, fs};
+
+/// Every Granny file in the folders that `GRANNY_FILES` lists.
+pub fn files() -> Vec<PathBuf> {
+    let folders = env::var_os("GRANNY_FILES").expect("GRANNY_FILES lists no folders");
+    let mut found = Vec::new();
+    for folder in env::split_paths(&folders) {
+        collect(&folder, &mut found);
+    }
+    found.sort();
+    assert!(!found.is_empty(), "no Granny files in {folders:?}");
+    found
+}
+
+fn collect(folder: &Path, found: &mut Vec<PathBuf>) {
+    for entry in fs::read_dir(folder).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            collect(&path, found);
+        } else if path
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("gr2") || e.eq_ignore_ascii_case("gsf"))
+        {
+            found.push(path);
+        }
+    }
+}

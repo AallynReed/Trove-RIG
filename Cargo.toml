@@ -1,0 +1,6 @@
+[workspace]
+members = ["rig"]
+resolver = "3"
+
+[profile.dev]
+opt-level = 1
