@@ -517,6 +517,26 @@ impl<'a> Object<'a> {
         Ok(field.and_then(|(f, b)| f.kind.integer(b)).unwrap_or(0))
     }
 
+    /// A single number of any kind as a float. `None` if there is no such field.
+    pub fn number(&self, name: &str) -> Result<Option<f32>, FileError> {
+        let numbers = |kind: &Kind| kind.number_size().is_some();
+        let named = |field: &&Field| {
+            field
+                .name
+                .as_deref()
+                .is_some_and(|own| own.eq_ignore_ascii_case(name))
+        };
+        let Some(kind) = self.of.fields.iter().find(named).map(|field| field.kind) else {
+            return Ok(None);
+        };
+        if !numbers(&kind) {
+            return damaged(format!("{name} is {kind:?}, not a number"));
+        }
+        let field = self.field(name, &[kind])?;
+        let number = |bytes| kind.float(bytes).or(kind.integer(bytes).map(|v| v as f32));
+        Ok(field.and_then(|(_, bytes)| number(bytes)))
+    }
+
     pub fn floats<const N: usize>(&self, name: &str) -> Result<[f32; N], FileError> {
         match self.field(name, &[Kind::F32])? {
             Some((field, bytes)) if field.width == N => Ok(floats(bytes)),
