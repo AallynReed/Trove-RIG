@@ -751,3 +751,81 @@ fn poses_like_the_original() {
     }
     check.finish();
 }
+
+#[test]
+#[ignore = "needs GRANNY_DLL and GRANNY_FILES"]
+fn measures_tracks_like_the_original() {
+    let original = Original::load();
+    let types = Types::standard();
+    let info = types.named("FileInfo").unwrap();
+    let target = original.exported_type("GrannyFileInfoType");
+    let mut check = Check::default();
+    let list = |name: &str| types.find(info, name, 8).unwrap().1 + 4;
+    let mut left = 400;
+    for path in common::files() {
+        let data = fs::read(&path).unwrap();
+        let file = File::read(&data, Limits::default()).unwrap();
+        let tree = Tree::with_budget(&file, usize::MAX);
+        if path.extension().unwrap() != "gr2" || numbered(&tree) || left == 0 {
+            continue;
+        }
+        let ours = convert(&tree, &types, info).unwrap();
+        let ours = Tree::with_budget(&ours, usize::MAX);
+        let scene = Scene::read(&ours.root().unwrap()).unwrap();
+        let loaded = original.read(&data).unwrap();
+        let theirs = original.convert_tree(loaded.root(), target);
+        let there = |name: &str, i: usize| pointer_at(pointer_at(theirs.object, list(name)), i * 8);
+        for (a, animation) in scene.animations.iter().enumerate() {
+            for (m, model) in scene.models.iter().enumerate() {
+                let (Some(group), Some(skeleton)) =
+                    (animation.group_for_model(&model.name), model.skeleton)
+                else {
+                    continue;
+                };
+                let skeleton = &scene.skeletons[skeleton];
+                // Each bone at each step takes all other bones.
+                let steps = animation.duration / animation.time_step;
+                if steps * (skeleton.bones.len() as f32).powi(2) > 1e6 {
+                    continue;
+                }
+                for (b, mesh) in model.meshes.iter().enumerate() {
+                    let Some(mesh) = mesh.map(|mesh| &scene.meshes[mesh]) else {
+                        continue;
+                    };
+                    if left == 0 {
+                        break;
+                    }
+                    left -= 1;
+                    check.place = format!("{}, {}", path.display(), mesh.name);
+                    let (binding, _) = MeshBinding::new(mesh, skeleton, skeleton);
+                    let own = animation.lod_errors(group, skeleton, mesh, &binding);
+
+                    let model = there("Models", m);
+                    let of = types.named("Model").unwrap();
+                    let bindings = types.find(of, "MeshBindings", 8).unwrap().1 + 4;
+                    let mesh = pointer_at(pointer_at(model, bindings), b * 8);
+                    let bones = pointer_at(model, 8);
+                    let binding = call!(&original, "GrannyNewMeshBinding", (mesh => Address, bones => Address, bones => Address) -> Address);
+                    let animation = there("Animations", a);
+                    let builder = call!(&original, "GrannyCalculateAnimationLODBegin", (animation => Address, 1.0 => f32) -> Address);
+                    call!(&original, "GrannyCalculateAnimationLODAddMeshBinding", (
+                        builder => Address, model => Address, binding => Address, 1.0 => f32
+                    ) -> ());
+                    call!(&original, "GrannyCalculateAnimationLODEnd", (builder => Address) -> ());
+                    let group = pointer_at(pointer_at(animation, 24), group * 8);
+                    let errors = pointer_at(group, 36);
+                    let errors: Vec<f32> = (0..own.len())
+                        .map(|i| f32::from_bits(int_at(errors, i * 4) as u32))
+                        .collect();
+                    for (i, (own, error)) in own.iter().zip(errors).enumerate() {
+                        check.place = format!("{}, track {i}", path.display());
+                        check.floats("errors", &[*own], &[error]);
+                    }
+                    call!(&original, "GrannyFreeMeshBinding", (binding => Address) -> ());
+                }
+            }
+        }
+    }
+    println!("only {left} meshes left");
+    check.finish();
+}

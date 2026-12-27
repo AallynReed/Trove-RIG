@@ -19,7 +19,7 @@ use crate::transform::Transform;
 use crate::world::WorldPose;
 
 /// The error of a track that can't be left out.
-const NEEDED: f32 = f32::from_bits(0x7f0f_ffff);
+pub(crate) const NEEDED: f32 = f32::from_bits(0x7f0f_ffff);
 
 /// Which track moves which bone.
 #[derive(Clone, Debug, PartialEq)]
