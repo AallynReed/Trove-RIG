@@ -13,6 +13,7 @@ use common::original::{Original, call};
 use common::random;
 use trove_rig::convert::convert;
 use trove_rig::matrix::{self, Matrix4};
+use trove_rig::mesh::builder::{Corner, MeshBuilder, Tolerances};
 use trove_rig::mesh::{BoneBinding, Mesh, MeshBinding};
 use trove_rig::rows::{Column, Rows};
 use trove_rig::scene::Scene;
@@ -447,6 +448,306 @@ fn binds_like_the_original() {
         check.matrices("matrices", &own.matrices(&from, &world), theirs.0.as_ptr());
         call!(&original, "GrannyFreeWorldPose", (pose => Address) -> ());
         call!(&original, "GrannyFreeMeshBinding", (binding => Address) -> ());
+    }
+    check.finish();
+}
+
+fn int_at(at: Address, by: usize) -> i32 {
+    unsafe { at.wrapping_add(by).cast::<i32>().read_unaligned() }
+}
+
+fn some_direction(random: &mut Random) -> [f32; 3] {
+    let v = std::array::from_fn(|_| (random() * 3.0) as i32 as f32 - 1.0);
+    let length = v.iter().map(|v: &f32| v * v).sum::<f32>().sqrt().max(1.0);
+    v.map(|v| v / length + random() * 0.0005)
+}
+
+#[test]
+#[ignore = "needs GRANNY_DLL"]
+fn builds_like_the_original() {
+    let original = Original::load();
+    let types = Types::standard();
+    let [vertex_type, topology_type] =
+        ["VertexData", "TriTopology"].map(|n| types.named(n).unwrap());
+    let mut random: Random = Box::new(random(21));
+    let mut check = Check::default();
+    for case in 0..6_000 {
+        let (points, bones) = (
+            3 + (random() * 40.0) as usize,
+            1 + (random() * 12.0) as usize,
+        );
+        let triangles = 1 + (random() * 60.0) as usize;
+        let room = 2 + (random() * 5.0) as usize;
+        let columns = some_columns(&mut random, room);
+        let layout = Layout::new(&columns);
+        let spatial = [
+            "Position",
+            "Normal",
+            "Tangent",
+            "Binormal",
+            "TangentBinormalCross",
+            "BoneWeights",
+            "BoneIndices",
+        ];
+        let others = columns
+            .iter()
+            .filter(|c| !spatial.contains(&c.name.as_str()))
+            .count();
+        let mode = (random() * 4.0) as usize;
+        let (keep_apart, tangents) = (mode == 0, mode > 1);
+        let (keep_empty, split) = (random() < 0.3, random() < 0.7);
+        let cosine = if random() < 0.5 { 0.25 } else { random() };
+        let mut tolerances = Tolerances::default();
+        if random() < 0.5 {
+            tolerances.normal = random();
+            tolerances.other = random();
+        }
+        check.place = format!("case {case}, {tangents} {split} {cosine} {columns:?}");
+
+        let materials = 4;
+        let there = call!(&original, "GrannyBeginMesh", (
+            points as i32 => i32, triangles as i32 => i32, materials => i32, bones as i32 => i32, layout.0.as_ptr() => Address
+        ) -> Address);
+        call!(&original, "GrannySetNormalTolerance", (there => Address, tolerances.normal => f32) -> ());
+        for i in 0..others {
+            call!(&original, "GrannySetChannelTolerance", (there => Address, i as i32 => i32, tolerances.other => f32) -> ());
+        }
+        if keep_apart {
+            call!(&original, "GrannyDisableVertexMerging", (there => Address) -> ());
+        }
+        if keep_empty {
+            call!(&original, "GrannyPreserveEmptyMaterialGroups", (there => Address) -> ());
+        }
+        if !split {
+            call!(&original, "GrannyDisableTangentVertexSplits", (there => Address) -> ());
+        }
+        call!(&original, "GrannySetTangentMergingTolerance", (there => Address, cosine => f32) -> ());
+
+        let mut own = MeshBuilder::new(columns, &tolerances);
+        (own.keep_apart, own.keep_empty) = (keep_apart, keep_empty);
+        for _ in 0..points {
+            let position: [f32; 3] =
+                std::array::from_fn(|_| (random() * 20.0 - 10.0).round() / 2.0);
+            let weights: Vec<(usize, f32)> = (0..(random() * 6.0) as usize)
+                .map(|_| {
+                    (
+                        (random() * bones as f32) as usize,
+                        (random() * 4.0).round() / 4.0 * random(),
+                    )
+                })
+                .collect();
+            let [x, y, z] = position;
+            call!(&original, "GrannySetPosition", (there => Address, x => f32, y => f32, z => f32) -> ());
+            for &(bone, weight) in &weights {
+                call!(&original, "GrannyAddWeight", (there => Address, bone as i32 => i32, weight => f32) -> ());
+            }
+            call!(&original, "GrannyPushVertex", (there => Address) -> ());
+            own.point(position, &weights).unwrap();
+        }
+        let mut materials_of = Vec::new();
+        for t in 0..triangles {
+            let material = (random() * materials as f32) as usize;
+            let corners: [Corner; 3] = std::array::from_fn(|_| Corner {
+                point: (random() * points as f32) as usize,
+                normal: some_direction(&mut random),
+                tangent: some_direction(&mut random),
+                binormal: some_direction(&mut random),
+                cross: some_direction(&mut random),
+                others: (0..others)
+                    .map(|_| std::array::from_fn(|_| (random() * 3.0).round() / 4.0))
+                    .collect(),
+            });
+            for (i, corner) in corners.iter().enumerate() {
+                let i = i as i32;
+                call!(&original, "GrannySetVertexIndex", (there => Address, i => i32, corner.point as i32 => i32) -> ());
+                call!(&original, "GrannySetPolygonIndexForVertex", (there => Address, i => i32, i => i32) -> ());
+                let [x, y, z] = corner.normal;
+                call!(&original, "GrannySetNormal", (there => Address, i => i32, x => f32, y => f32, z => f32) -> ());
+                let [x, y, z] = corner.tangent;
+                call!(&original, "GrannySetTangent", (there => Address, i => i32, x => f32, y => f32, z => f32) -> ());
+                let [x, y, z] = corner.binormal;
+                call!(&original, "GrannySetBinormal", (there => Address, i => i32, x => f32, y => f32, z => f32) -> ());
+                let [x, y, z] = corner.cross;
+                call!(&original, "GrannySetTangentBinormalCross", (there => Address, i => i32, x => f32, y => f32, z => f32) -> ());
+                for (c, values) in corner.others.iter().enumerate() {
+                    call!(&original, "GrannySetChannel", (there => Address, i => i32, c as i32 => i32, values.as_ptr() => In, 4 => i32) -> ());
+                }
+            }
+            call!(&original, "GrannySetPolygonForVertex", (there => Address, t as i32 => i32) -> ());
+            call!(&original, "GrannySetMaterial", (there => Address, material as i32 => i32) -> ());
+            call!(&original, "GrannyPushTriangle", (there => Address) -> ());
+            call!(&original, "GrannyPushPolygon", (there => Address) -> ());
+            materials_of.push(material);
+            let vertices = own.triangle(material, &corners).unwrap();
+            own.outline(&vertices);
+        }
+        if tangents {
+            own.find_tangents(split.then_some(cosine), cosine);
+            call!(&original, "GrannyGenerateTangentSpaceFromUVs", (there => Address) -> ());
+        }
+        let last = own.point_of(own.vertex_count() - 1);
+        let last_there = call!(&original, "GrannyGetOriginalVertex", (there => Address, own.vertex_count() as i32 - 1 => i32) -> i32);
+        check.that("points", last as i32 == last_there, || {
+            format!("{last} instead of {last_there}")
+        });
+
+        let mut ends = [ptr::null::<u8>(); 2];
+        let [vertices, topology] = &mut ends;
+        call!(&original, "GrannyEndMesh", (there => Address, vertices as *mut Address => *mut Address, topology as *mut Address => *mut Address) -> bool);
+        let [vertices, topology] = ends;
+        let (own_vertices, own_topology) =
+            own.finish(if keep_empty { materials as usize } else { 0 });
+        let count = int_at(
+            vertices,
+            types.find(vertex_type, "Vertices", 8).unwrap().1 + 8,
+        );
+        let rows = &own_vertices.rows;
+        check.that("counts", rows.len() == count as usize, || {
+            format!("{} instead of {count}", rows.len())
+        });
+        if rows.len() == count as usize {
+            let data = pointer_at(
+                vertices,
+                types.find(vertex_type, "Vertices", 8).unwrap().1 + 12,
+            );
+            let data = unsafe { slice::from_raw_parts(data, rows.data.len()) };
+            let what = if tangents {
+                "vertices with tangents"
+            } else {
+                "vertices"
+            };
+            same_rows(&mut check, what, rows, data);
+        }
+        let groups: Vec<i32> = own_topology
+            .groups
+            .iter()
+            .flat_map(|g| [g.material, g.first, g.count])
+            .collect();
+        let lists: [(&'static str, &[i32], usize); 7] = [
+            ("Groups", &groups, 3),
+            ("Indices", &own_topology.indices, 1),
+            ("VertexToVertexMap", &own_topology.twins, 1),
+            ("VertexToTriangleMap", &own_topology.triangles, 1),
+            ("SideToNeighborMap", &own_topology.neighbors, 1),
+            ("PolygonIndexStarts", &own_topology.polygon_starts, 1),
+            ("PolygonIndices", &own_topology.polygons, 1),
+        ];
+        for (name, own, size) in lists {
+            // Without merging the original's circles are broken.
+            if keep_apart && name == "VertexToVertexMap" {
+                continue;
+            }
+            let at = types.find(topology_type, name, 8).unwrap().1;
+            let count = int_at(topology, at) as usize * size;
+            let data = pointer_at(topology, at + 4);
+            let mut theirs: Vec<i32> = (0..count).map(|i| int_at(data, i * 4)).collect();
+            if name == "VertexToTriangleMap" {
+                // The original's are from before it sorted the triangles by material.
+                let mut order: Vec<usize> = (0..triangles).collect();
+                order.sort_by_key(|&i| (materials_of[i], triangles - i));
+                let new = |old: i32| {
+                    order
+                        .iter()
+                        .position(|&i| i as i32 == old)
+                        .map_or(-1, |i| i as i32)
+                };
+                theirs = theirs.into_iter().map(new).collect();
+            }
+            check.that(name, own == theirs, || {
+                format!("{own:?} instead of {theirs:?}")
+            });
+        }
+        // The triangles are in the same piece of memory.
+        original.free(vertices);
+    }
+    check.finish();
+}
+
+/// The columns of a type in the original's memory.
+fn columns_at(mut at: Address) -> Vec<Column> {
+    let mut columns = Vec::new();
+    while let Some(kind) = Kind::from_code(int_at(at, 0) as u32) {
+        let name = unsafe { std::ffi::CStr::from_ptr(pointer_at(at, 4).cast()) };
+        let width = int_at(at, 20).max(1) as usize;
+        columns.push(Column::new(name.to_str().unwrap(), kind, width));
+        at = at.wrapping_add(44);
+    }
+    columns
+}
+
+#[test]
+#[ignore = "needs GRANNY_DLL"]
+fn poses_like_the_original() {
+    let original = Original::load();
+    let mut random: Random = Box::new(random(33));
+    let mut check = Check {
+        rough: true,
+        ..Default::default()
+    };
+    let kinds = [
+        ("PN33", "PN33", 2),
+        ("PNG333", "PNG333", 3),
+        ("PNGB3333", "PNGB3333", 4),
+        ("PWT322", "PT32", 1),
+        ("PWN313", "PN33", 2),
+        ("PWN323", "PN33", 2),
+        ("PWN343", "PN33", 2),
+        ("PWNG3133", "PNG333", 3),
+        ("PWNG3233", "PNG333", 3),
+        ("PWNG3433", "PNG333", 3),
+        ("PWNGB31333", "PNGB3333", 4),
+        ("PWNGB32333", "PNGB3333", 4),
+        ("PWNGB34333", "PNGB3333", 4),
+        ("PWNGBT343332", "PNGBT33332", 4),
+    ];
+    for (from, to, kind) in kinds {
+        check.place = format!("{from} to {to}");
+        let [from, to] =
+            [from, to].map(|name| original.exported_type(&format!("Granny{name}VertexType")));
+        let deformer = call!(&original, "GrannyNewMeshDeformer", (from => Address, to => Address, kind => i32, 0 => i32) -> Address);
+        check.that("found", !deformer.is_null(), String::new);
+        if deformer.is_null() {
+            continue;
+        }
+        let (columns, new) = (columns_at(from), columns_at(to));
+        for _ in 0..300 {
+            let mut rows = some_rows(&mut random, columns.clone());
+            let ids: Vec<[i32; 4]> = (0..rows.len())
+                .map(|_| std::array::from_fn(|_| (random() * 8.0) as i32))
+                .collect();
+            rows.set_integers("BoneIndices", &ids);
+            #[repr(C, align(16))]
+            struct Bones([Matrix4; 8]);
+            let bones = Bones(std::array::from_fn(|_| {
+                std::array::from_fn(|i| match i {
+                    3 | 7 | 11 => 0.0,
+                    15 => 1.0,
+                    _ => random() * 4.0 - 2.0,
+                })
+            }));
+            let mut own = rows.clone();
+            own.pose_vertices(&bones.0).unwrap();
+            let own = own.converted(new.clone());
+            // Here the original leaves out the texture coordinates.
+            let end = if kind == 1 { 12 } else { own.step() };
+            let mut theirs = vec![0u8; own.data.len() + 64];
+            let start = theirs.as_ptr().align_offset(16);
+            let mut source = vec![0u8; rows.data.len() + 64];
+            let source_start = source.as_ptr().align_offset(16);
+            source[source_start..][..rows.data.len()].copy_from_slice(&rows.data);
+            let indices: [i32; 8] = std::array::from_fn(|i| i as i32);
+            call!(&original, "GrannyDeformVertices", (
+                deformer => Address, indices.as_ptr() => Ints, bones.0.as_ptr().cast() => In, rows.len() as i32 => i32,
+                source[source_start..].as_ptr() => Address, theirs[start..].as_mut_ptr() => *mut u8
+            ) -> ());
+            let mut theirs = theirs[start..][..own.data.len()].to_vec();
+            let rows = theirs
+                .chunks_mut(own.step())
+                .zip(own.data.chunks(own.step()));
+            rows.for_each(|(theirs, own)| theirs[end..].copy_from_slice(&own[end..]));
+            same_rows(&mut check, "posed", &own, &theirs);
+        }
+        call!(&original, "GrannyFreeMeshDeformer", (deformer => Address) -> ());
     }
     check.finish();
 }

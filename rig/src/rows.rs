@@ -71,6 +71,22 @@ impl Column {
     }
 }
 
+impl Column {
+    pub(crate) fn load_integers(&self, bytes: &[u8], out: &mut [i32]) {
+        for (out, bytes) in out.iter_mut().zip(bytes.chunks_exact(self.kind.size(0))) {
+            *out = Number::load(self.kind, bytes).integer;
+        }
+    }
+
+    pub(crate) fn store_integers(&self, values: &[i32], bytes: &mut [u8]) {
+        let size = self.kind.size(0);
+        for (value, bytes) in values.iter().zip(bytes.chunks_exact_mut(size)) {
+            let number = Number::load(Kind::I32, &value.to_le_bytes());
+            bytes.copy_from_slice(&number.store(self.kind)[..size]);
+        }
+    }
+}
+
 impl Rows {
     /// Makes room for so many rows of zeros.
     pub fn new(columns: Vec<Column>, count: usize) -> Self {
@@ -157,13 +173,9 @@ impl Rows {
     /// A column of whole numbers. Numbers that a row doesn't have are 0.
     pub fn integers<const N: usize>(&self, name: &str) -> Option<Vec<[i32; N]>> {
         let (column, at) = self.column(name)?;
-        let size = column.kind.size(0);
         let rows = self.data.chunks_exact(self.step()).map(|row| {
             let mut out = [0; N];
-            let numbers = row[at..][..column.size()].chunks_exact(size);
-            for (out, bytes) in out.iter_mut().zip(numbers) {
-                *out = Number::load(column.kind, bytes).integer;
-            }
+            column.load_integers(&row[at..][..column.size()], &mut out);
             out
         });
         Some(rows.collect())
@@ -176,14 +188,9 @@ impl Rows {
         let Some((column, at)) = self.column(name) else {
             return false;
         };
-        let (kind, all) = (column.kind, column.size());
-        let size = kind.size(0);
+        let (column, size) = (column.clone(), column.size());
         for (row, values) in self.data.chunks_exact_mut(step).zip(values) {
-            let room = row[at..][..all].chunks_exact_mut(size);
-            for (bytes, value) in room.zip(values) {
-                let number = Number::load(Kind::I32, &value.to_le_bytes());
-                bytes.copy_from_slice(&number.store(kind)[..size]);
-            }
+            column.store_integers(values, &mut row[at..][..size]);
         }
         true
     }

@@ -1,8 +1,11 @@
 //! Shapes: vertices, the triangles between them, and what moves them.
 
+pub mod builder;
+mod tangents;
+
 use crate::build::Fill;
 use crate::curve::Curve;
-use crate::error::FileError;
+use crate::error::{FileError, damaged};
 use crate::extra::Extra;
 use crate::file::Place;
 use crate::matrix::{self, Matrix3, Matrix4};
@@ -297,6 +300,21 @@ fn numbers(object: &Object, name: &str) -> Result<Vec<i32>, FileError> {
     list.integers()
 }
 
+fn dot(a: &[f32; 3], b: &[f32; 3]) -> f32 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+/// The number that weights of this kind add up to, if they are whole numbers.
+fn whole_weight(kind: Kind) -> Option<i32> {
+    Some(match kind {
+        Kind::UnitI8 => 0x7f,
+        Kind::UnitU8 => 0xff,
+        Kind::UnitI16 => 0x7fff,
+        Kind::UnitU16 => 0xffff,
+        _ => return None,
+    })
+}
+
 /// The direction with length 1, or 0 if it is hardly there.
 fn normalized(v: [f32; 3]) -> [f32; 3] {
     let length = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
@@ -343,6 +361,59 @@ impl Rows {
         });
     }
 
+    /// Where bones move the vertices to. `bones` are from `MeshBinding::matrices`. Directions don't get back to length 1.
+    pub fn pose_vertices(&mut self, bones: &[Matrix4]) -> Result<(), FileError> {
+        let count = self.len();
+        let step = self.step();
+        let find = |name| {
+            let found = self.column(name);
+            found.map(|(column, at)| (column.clone(), at))
+        };
+        let (weights, indices) = (find("BoneWeights"), find("BoneIndices"));
+        let width = indices.as_ref().map_or(1, |(column, _)| column.width);
+        let (mut own, mut ids) = (vec![0.0; width], vec![0; width]);
+        let mut blends = Vec::with_capacity(count);
+        for row in self.data.chunks_exact(step) {
+            own.fill(0.0);
+            own[0] = 1.0;
+            if let Some((column, at)) = &weights {
+                column.load(&row[*at..][..column.size()], &mut own);
+            }
+            if let Some((column, at)) = &indices {
+                column.load_integers(&row[*at..][..column.size()], &mut ids);
+            }
+            let mut blend: Option<[f32; 12]> = None;
+            for (&weight, &id) in own.iter().zip(&ids) {
+                let Some(bone) = usize::try_from(id).ok().and_then(|id| bones.get(id)) else {
+                    return damaged("a vertex with a bone that isn't there");
+                };
+                let part = |i: usize| bone[i / 3 * 4 + i % 3];
+                blend = Some(match blend {
+                    None if width == 1 => std::array::from_fn(part),
+                    None => std::array::from_fn(|i| weight * part(i)),
+                    Some(sum) => std::array::from_fn(|i| sum[i] + weight * part(i)),
+                });
+            }
+            blends.push(blend.unwrap_or_default());
+        }
+        let turn = |m: &[f32; 12], v: &[f32; 3]| -> [f32; 3] {
+            std::array::from_fn(|i| v[1] * m[3 + i] + v[0] * m[i] + v[2] * m[6 + i])
+        };
+        for name in ["Position"].into_iter().chain(DIRECTIONS) {
+            let Some(mut values) = self.floats::<3>(name) else {
+                continue;
+            };
+            for (value, blend) in values.iter_mut().zip(&blends) {
+                *value = turn(blend, value);
+                if name == "Position" {
+                    (0..3).for_each(|i| value[i] += blend[9 + i]);
+                }
+            }
+            self.set_floats(name, &values);
+        }
+        Ok(())
+    }
+
     fn map_directions(&mut self, change: impl Fn(&[f32; 3]) -> [f32; 3]) {
         for name in DIRECTIONS {
             if let Some(mut directions) = self.floats::<3>(name) {
@@ -365,13 +436,7 @@ impl Rows {
         let (column, step) = (column.clone(), self.step());
         let bones = self.column("BoneIndices");
         let bones = bones.map(|(bones, start)| (bones.kind.size(0), bones.width, start));
-        let whole = match column.kind {
-            Kind::UnitI8 => Some(0x7f),
-            Kind::UnitU8 => Some(0xff),
-            Kind::UnitI16 => Some(0x7fff),
-            Kind::UnitU16 => Some(0xffff),
-            _ => None,
-        };
+        let whole = whole_weight(column.kind);
         let mut weights = vec![0.0; column.width];
         for row in self.data.chunks_exact_mut(step) {
             let bytes = &mut row[start..][..column.size()];
