@@ -3,8 +3,8 @@
 use std::collections::HashMap;
 
 use crate::compression::Compression;
-use crate::extra::Rows;
 use crate::file::{File, Place, Platform, Pointer, Section};
+use crate::rows::Rows;
 use crate::types::{Member, TypeId, Types};
 
 mod fill;

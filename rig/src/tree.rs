@@ -299,6 +299,13 @@ pub enum Kind {
     Empty,
 }
 
+impl Type {
+    /// Whether this is what refers to the data of a curve.
+    pub(crate) fn has_curve(&self) -> bool {
+        matches!(&*self.fields, [field] if field.kind == Kind::Variant && field.name.as_deref() == Some("CurveData"))
+    }
+}
+
 impl Kind {
     pub fn from_code(code: u32) -> Option<Self> {
         Some(match code {

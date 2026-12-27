@@ -3,8 +3,9 @@
 use super::{Builder, POINTER, after};
 use crate::curve::Curve;
 use crate::error::FileError;
-use crate::extra::{Extra, Rows};
+use crate::extra::Extra;
 use crate::file::Place;
+use crate::rows::Rows;
 use crate::transform::Transform;
 use crate::tree::Kind;
 use crate::types::{Member, TypeId, Types};
@@ -161,6 +162,21 @@ impl<'a> Fill<'a> {
         let made = curve.write(inside.out, types)?;
         let at = inside.at;
         inside.out.variant(types, at, made);
+        Ok(self)
+    }
+
+    /// A list of curves, into a member for a list of any type.
+    pub fn curves(&mut self, name: &str, curves: &[Curve]) -> Result<&mut Self, FileError> {
+        let (_, at) = self.find(name, &[Kind::VariantArray]);
+        let (of, list) = self.out.list_of(self.types, "Curve2", curves.len());
+        for (i, curve) in curves.iter().enumerate() {
+            let made = curve.write(self.out, self.types)?;
+            let size = self.types.size(of, POINTER);
+            self.out.variant(self.types, after(list, i * size), made);
+        }
+        let of = self.out.of(self.types, of);
+        self.out.point(at, of);
+        self.count(after(at, POINTER), curves.len(), list);
         Ok(self)
     }
 

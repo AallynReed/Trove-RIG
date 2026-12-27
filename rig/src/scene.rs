@@ -9,9 +9,10 @@ use crate::error::{FileError, damaged};
 use crate::extra::Extra;
 use crate::file::{File, Place};
 use crate::material::{Material, Texture};
+use crate::matrix;
 use crate::mesh::{Mesh, Topology, Vertices};
 use crate::skeleton::Skeleton;
-use crate::transform::Transform;
+use crate::transform::{Similarity, Transform};
 use crate::tree::Object;
 use crate::types::Types;
 
@@ -219,22 +220,12 @@ impl Scene {
         for (skeleton, &at) in self.skeletons.iter().zip(&skeletons) {
             skeleton.write(&mut Fill::named_at(out, types, "Skeleton", at));
         }
-        fill(
-            out,
-            types,
-            "VertexData",
-            &self.vertices,
-            &vertices,
-            Vertices::write,
-        );
-        fill(
-            out,
-            types,
-            "TriTopology",
-            &self.topologies,
-            &topologies,
-            Topology::write,
-        );
+        for (vertices, &at) in self.vertices.iter().zip(&vertices) {
+            vertices.write(&mut Fill::named_at(out, types, "VertexData", at))?;
+        }
+        for (topology, &at) in self.topologies.iter().zip(&topologies) {
+            topology.write(&mut Fill::named_at(out, types, "TriTopology", at))?;
+        }
         fill(out, types, "Mesh", &self.meshes, &meshes, |mesh, fill| {
             mesh.write(fill, &vertices, &topologies, &materials);
         });
@@ -277,6 +268,54 @@ impl Scene {
         let of = types.named("FileInfo").expect("a standard type");
         let of = out.of(types, of);
         Ok(std::mem::take(out).finish(of, root))
+    }
+
+    /// Turns, scales and moves everything.
+    pub fn change(&mut self, by: &Similarity, tolerance: f32) -> Result<(), FileError> {
+        for skeleton in &mut self.skeletons {
+            skeleton.change(by);
+        }
+        let mut deltas = vec![false; self.vertices.len()];
+        for morph in self.meshes.iter().flat_map(|mesh| &mesh.morphs) {
+            if let Some(deltas) = morph.vertices.and_then(|i| deltas.get_mut(i)) {
+                *deltas |= morph.deltas;
+            }
+        }
+        for (vertices, deltas) in self.vertices.iter_mut().zip(deltas) {
+            match deltas {
+                true => vertices.rows.change_vertices(by, false, true),
+                false => vertices.change(by, true, tolerance)?,
+            }
+        }
+        if matrix::determinant3(&by.matrix) < 0.0 {
+            self.topologies.iter_mut().for_each(Topology::flip);
+        }
+        for bone in self.meshes.iter_mut().flat_map(|mesh| &mut mesh.bones) {
+            bone.change(by);
+        }
+        for model in &mut self.models {
+            model.placement.change(by);
+        }
+        let groups = self.animations.iter_mut().flat_map(|a| &mut a.groups);
+        for group in groups.chain(&mut self.track_groups) {
+            group.change(by, tolerance)?;
+        }
+        Ok(())
+    }
+
+    /// Changes everything to other axes and units. Fails if the file doesn't say which ones it has.
+    pub fn change_axes(&mut self, to: &Axes) -> Result<(), FileError> {
+        const TOLERANCE: f32 = 1e-5;
+        let by = self.tool.as_ref().and_then(|tool| tool.axes.change_to(to));
+        let Some(mut by) = by else {
+            return damaged("there is no way from its axes to these");
+        };
+        by.snap(TOLERANCE);
+        self.change(&by, TOLERANCE)?;
+        if let Some(tool) = &mut self.tool {
+            tool.axes = *to;
+        }
+        Ok(())
     }
 
     fn check(&self) -> Result<(), FileError> {

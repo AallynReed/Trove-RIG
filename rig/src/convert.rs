@@ -609,13 +609,13 @@ fn alike(a: &Member, b: &Member) -> bool {
 }
 
 /// A number both ways, because neither follows from the other.
-struct Number {
-    float: f32,
-    integer: i32,
+pub(crate) struct Number {
+    pub float: f32,
+    pub integer: i32,
 }
 
 impl Number {
-    fn load(kind: Kind, bytes: &[u8]) -> Self {
+    pub fn load(kind: Kind, bytes: &[u8]) -> Self {
         let [a, b, c, d] = array::from_fn(|i| bytes.get(i).copied().unwrap_or(0));
         let word = i32::from_le_bytes([a, b, c, d]);
         let (signed, unsigned) = (i16::from_le_bytes([a, b]), u16::from_le_bytes([a, b]));
@@ -654,7 +654,7 @@ impl Number {
         }
     }
 
-    fn store(&self, kind: Kind) -> [u8; 4] {
+    pub fn store(&self, kind: Kind) -> [u8; 4] {
         match kind {
             Kind::F32 => self.float.to_le_bytes(),
             Kind::F16 => u32::from(to_half(self.float)).to_le_bytes(),

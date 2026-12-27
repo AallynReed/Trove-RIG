@@ -1,10 +1,15 @@
 //! Shapes: vertices, the triangles between them, and what moves them.
 
 use crate::build::Fill;
+use crate::curve::Curve;
 use crate::error::FileError;
-use crate::extra::{Extra, Rows};
+use crate::extra::Extra;
 use crate::file::Place;
-use crate::tree::Object;
+use crate::matrix::{self, Matrix3, Matrix4};
+use crate::rows::Rows;
+use crate::skeleton::Skeleton;
+use crate::transform::Similarity;
+use crate::tree::{Kind, Object};
 
 /// All numbers are places in the lists of the scene.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -50,6 +55,8 @@ pub struct Vertices {
 pub struct Annotation {
     pub name: String,
     pub rows: Rows,
+    /// Instead of rows, how each of the vertices changes over time.
+    pub curves: Vec<Curve>,
     /// The indices say which row belongs to a vertex or triangle. Otherwise they say it the other way around.
     pub to_rows: i32,
     pub indices: Vec<i32>,
@@ -168,7 +175,7 @@ impl Vertices {
         })
     }
 
-    pub(crate) fn write(&self, fill: &mut Fill) {
+    pub(crate) fn write(&self, fill: &mut Fill) -> Result<(), FileError> {
         fill.rows("Vertices", &self.rows).each(
             "VertexComponentNames",
             &self.names,
@@ -176,7 +183,7 @@ impl Vertices {
                 fill.text("String", name);
             },
         );
-        Annotation::write(&self.annotations, fill, "Vertex");
+        Annotation::write(&self.annotations, fill, "Vertex")
     }
 }
 
@@ -185,9 +192,20 @@ impl Annotation {
         let sets = object.list(&format!("{of}AnnotationSets"))?;
         let sets = sets.iter().map(|set| {
             let set = set?;
+            let list = set.list(&format!("{of}Annotations"))?;
+            let mut curves = Vec::new();
+            if list.structure().has_curve() {
+                for curve in list.iter() {
+                    curves.push(Curve::read(&curve?, 3)?);
+                }
+            }
             Ok(Self {
                 name: set.text("Name")?.unwrap_or_default(),
-                rows: Rows::read(&set, &format!("{of}Annotations"))?,
+                rows: match curves.is_empty() {
+                    true => Rows::read(&set, &format!("{of}Annotations"))?,
+                    false => Rows::default(),
+                },
+                curves,
                 to_rows: set.integer(&format!("IndicesMapFrom{of}ToAnnotation"))?,
                 indices: numbers(&set, &format!("{of}AnnotationIndices"))?,
             })
@@ -195,13 +213,23 @@ impl Annotation {
         sets.collect()
     }
 
-    fn write(sets: &[Self], fill: &mut Fill, of: &str) {
+    fn write(sets: &[Self], fill: &mut Fill, of: &str) -> Result<(), FileError> {
+        let mut result = Ok(());
         fill.each(&format!("{of}AnnotationSets"), sets, |fill, set| {
+            let name = format!("{of}Annotations");
+            match set.curves.is_empty() {
+                true => _ = fill.rows(&name, &set.rows),
+                false => {
+                    if let Err(error) = fill.curves(&name, &set.curves) {
+                        result = Err(error);
+                    }
+                }
+            }
             fill.text("Name", &set.name)
-                .rows(&format!("{of}Annotations"), &set.rows)
                 .integer(&format!("IndicesMapFrom{of}ToAnnotation"), set.to_rows)
                 .integers(&format!("{of}AnnotationIndices"), &set.indices);
         });
+        result
     }
 }
 
@@ -238,7 +266,7 @@ impl Topology {
         })
     }
 
-    pub(crate) fn write(&self, fill: &mut Fill) {
+    pub(crate) fn write(&self, fill: &mut Fill) -> Result<(), FileError> {
         fill.each("Groups", &self.groups, |fill, group| {
             fill.integer("MaterialIndex", group.material)
                 .integer("TriFirst", group.first)
@@ -257,7 +285,7 @@ impl Topology {
             .integers("PolygonIndices", &self.polygons)
             .integers("BonesForTriangle", &self.bones)
             .integers("TriangleToBoneIndices", &self.triangle_bones);
-        Annotation::write(&self.annotations, fill, "Tri");
+        Annotation::write(&self.annotations, fill, "Tri")
     }
 }
 
@@ -267,4 +295,286 @@ fn numbers(object: &Object, name: &str) -> Result<Vec<i32>, FileError> {
         return Ok(Vec::new());
     }
     list.integers()
+}
+
+/// The direction with length 1, or 0 if it is hardly there.
+fn normalized(v: [f32; 3]) -> [f32; 3] {
+    let length = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+    match length <= 1e-5 {
+        true => [0.0; 3],
+        false => v.map(|v| v * (1.0 / length)),
+    }
+}
+
+const DIRECTIONS: [&str; 4] = ["Normal", "Tangent", "Binormal", "TangentBinormalCross"];
+
+/// Vertices.
+impl Rows {
+    /// Turns everything around with the axes. `deltas` are differences between vertices, so they don't move and keep
+    /// their lengths in proportion.
+    pub fn change_vertices(&mut self, by: &Similarity, normalize: bool, deltas: bool) {
+        if let Some(mut positions) = self.floats::<3>("Position") {
+            let offset = if deltas { [0.0; 3] } else { by.offset };
+            for position in &mut positions {
+                let moved = matrix::apply3(&by.matrix, position);
+                *position = std::array::from_fn(|i| moved[i] + offset[i]);
+            }
+            self.set_floats("Position", &positions);
+        }
+        let turn = matrix::transpose3(&by.back);
+        let m = &by.matrix;
+        let long = |a: f32, b: f32, c: f32| (a * a + b * b + c * c).sqrt();
+        let lengths = [
+            long(m[0], m[1], m[2]),
+            long(m[3], m[4], m[5]),
+            long(m[6], m[7], m[8]),
+        ];
+        let size = (lengths[1] + lengths[0] + lengths[2]) * 0.333_333_34;
+        self.map_directions(|direction| {
+            let mut direction = matrix::apply3(&turn, direction);
+            if deltas {
+                direction = direction.map(|v| v * size);
+            }
+            if normalize {
+                normalized(direction)
+            } else {
+                direction
+            }
+        });
+    }
+
+    fn map_directions(&mut self, change: impl Fn(&[f32; 3]) -> [f32; 3]) {
+        for name in DIRECTIONS {
+            if let Some(mut directions) = self.floats::<3>(name) {
+                directions.iter_mut().for_each(|v| *v = change(v));
+                self.set_floats(name, &directions);
+            }
+        }
+    }
+
+    /// Makes normals and tangents 1 long.
+    pub fn normalize_vertices(&mut self) {
+        self.map_directions(|direction| normalized(*direction));
+    }
+
+    /// Makes the weights of the bones add up to exactly 1. Bones that don't count become the first.
+    pub fn fix_weights(&mut self) {
+        let Some((column, start)) = self.column("BoneWeights") else {
+            return;
+        };
+        let (column, step) = (column.clone(), self.step());
+        let bones = self.column("BoneIndices");
+        let bones = bones.map(|(bones, start)| (bones.kind.size(0), bones.width, start));
+        let whole = match column.kind {
+            Kind::UnitI8 => Some(0x7f),
+            Kind::UnitU8 => Some(0xff),
+            Kind::UnitI16 => Some(0x7fff),
+            Kind::UnitU16 => Some(0xffff),
+            _ => None,
+        };
+        let mut weights = vec![0.0; column.width];
+        for row in self.data.chunks_exact_mut(step) {
+            let bytes = &mut row[start..][..column.size()];
+            column.load(bytes, &mut weights);
+            let sum = weights.iter().fold(0.0, |sum, weight| sum + weight);
+            if sum == 0.0 {
+                weights.fill(0.0);
+                weights[0] = 1.0;
+            } else {
+                weights.iter_mut().for_each(|weight| *weight *= 1.0 / sum);
+            }
+            column.store(&weights, bytes);
+            if let Some(whole) = whole {
+                fix_sum(bytes, column.kind, whole);
+            }
+            if let Some((size, width, start)) = bones {
+                for i in (1..width.min(weights.len())).filter(|&i| weights[i] == 0.0) {
+                    row.copy_within(start..start + size, start + i * size);
+                }
+            }
+        }
+    }
+
+    /// How many bones a vertex can have.
+    pub fn bones_per_vertex(&self) -> usize {
+        let column = self.column("BoneWeights").or(self.column("BoneIndices"));
+        column.map_or(0, |(column, _)| column.width)
+    }
+
+    /// The smallest box around all vertices.
+    pub fn bounds(&self) -> Option<[[f32; 3]; 2]> {
+        let positions = self.floats::<3>("Position")?;
+        let first = *positions.first()?;
+        Some(positions.iter().fold([first; 2], |[least, most], v| {
+            [
+                std::array::from_fn(|i| least[i].min(v[i])),
+                std::array::from_fn(|i| most[i].max(v[i])),
+            ]
+        }))
+    }
+}
+
+/// Spreads what rounding took or gave over the numbers.
+fn fix_sum(bytes: &mut [u8], kind: Kind, whole: i32) {
+    let size = kind.size(0);
+    let raw = match kind {
+        Kind::UnitI8 => Kind::I8,
+        Kind::UnitU8 => Kind::U8,
+        Kind::UnitI16 => Kind::I16,
+        _ => Kind::U16,
+    };
+    let numbers = bytes.chunks_exact(size);
+    let mut numbers: Vec<i32> = numbers.filter_map(|bytes| raw.integer(bytes)).collect();
+    let mut left = whole - numbers.iter().sum::<i32>();
+    while left > 0 {
+        for number in numbers.iter_mut().filter(|number| **number < whole) {
+            if left > 0 {
+                *number += 1;
+                left -= 1;
+            }
+        }
+    }
+    while left < 0 {
+        for number in numbers.iter_mut().rev().filter(|number| **number > 0) {
+            if left < 0 {
+                *number -= 1;
+                left += 1;
+            }
+        }
+    }
+    for (bytes, number) in bytes.chunks_exact_mut(size).zip(numbers) {
+        bytes.copy_from_slice(&number.to_le_bytes()[..size]);
+    }
+}
+
+impl Vertices {
+    pub fn change(
+        &mut self,
+        by: &Similarity,
+        normalize: bool,
+        tolerance: f32,
+    ) -> Result<(), FileError> {
+        self.rows.change_vertices(by, normalize, false);
+        let rows = |m: &Matrix3| {
+            let rows = [[m[0], m[1], m[2]], [m[3], m[4], m[5]], [m[6], m[7], m[8]]];
+            let rows = rows.map(|row| if normalize { normalized(row) } else { row });
+            Similarity {
+                offset: [0.0; 3],
+                matrix: std::array::from_fn(|i| rows[i / 3][i % 3]),
+                back: by.back,
+            }
+        };
+        let turn = rows(&matrix::transpose3(&by.back));
+        let along = rows(&by.matrix);
+        for annotation in &mut self.annotations {
+            let by = match annotation.name.as_str() {
+                "VertexMorphCurvePosition" => by,
+                "VertexMorphCurveNormal" | "VertexMorphCurveTangentBinormalCross" => &turn,
+                "VertexMorphCurveTangent" | "VertexMorphCurveBinormal" => &along,
+                _ => continue,
+            };
+            for curve in &mut annotation.curves {
+                if !curve.is_identity() {
+                    curve.change_vectors(by, tolerance)?;
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Topology {
+    /// Turns all triangles around.
+    pub fn flip(&mut self) {
+        for triangle in self.indices.as_chunks_mut::<3>().0 {
+            triangle.swap(0, 2);
+        }
+        for sides in self.neighbors.as_chunks_mut::<3>().0 {
+            sides.swap(0, 1);
+            for side in sides {
+                *side ^= i32::from(*side & 3 < 2);
+            }
+        }
+    }
+
+    /// Changes the material of each group from the place in `to` to the number there.
+    pub fn change_materials(&mut self, to: &[i32]) {
+        for group in &mut self.groups {
+            let new = usize::try_from(group.material)
+                .ok()
+                .and_then(|old| to.get(old));
+            group.material = new.copied().unwrap_or(group.material);
+        }
+    }
+}
+
+impl BoneBinding {
+    /// The box around the changed box.
+    pub fn change(&mut self, by: &Similarity) {
+        let mut corners = (0..8).map(|corner| {
+            let side = |i: usize| {
+                if corner >> i & 1 == 0 {
+                    self.least[i]
+                } else {
+                    self.most[i]
+                }
+            };
+            let moved = matrix::apply3(&by.matrix, &[side(0), side(1), side(2)]);
+            std::array::from_fn(|i| moved[i] + by.offset[i])
+        });
+        let first: [f32; 3] = corners.next().expect("a box has corners");
+        let (least, most) = corners.fold((first, first), |(least, most), v| {
+            (
+                std::array::from_fn(|i| least[i].min(v[i])),
+                std::array::from_fn(|i| most[i].max(v[i])),
+            )
+        });
+        (self.least, self.most) = (least, most);
+    }
+}
+
+/// Which bones of a skeleton move a mesh.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct MeshBinding {
+    /// For each bone of the mesh the one of the skeleton it was made for.
+    pub from: Vec<usize>,
+    /// The same for the skeleton that moves it.
+    pub to: Vec<usize>,
+}
+
+impl MeshBinding {
+    /// Also gives the names of bones that a skeleton doesn't have. The first bone stands in for them.
+    pub fn new<'a>(mesh: &'a Mesh, from: &Skeleton, to: &Skeleton) -> (Self, Vec<&'a str>) {
+        let mut missing = Vec::new();
+        let mut find = |skeleton: &Skeleton| {
+            let find = |bone: &'a BoneBinding| {
+                let found = skeleton.bone_named(&bone.name);
+                if found.is_none() {
+                    missing.push(bone.name.as_str());
+                }
+                found.unwrap_or(0)
+            };
+            mesh.bones.iter().map(find).collect()
+        };
+        let new = Self {
+            from: find(from),
+            to: find(to),
+        };
+        (new, missing)
+    }
+
+    /// What moves the vertices of each bone from where they rest to where `world` has the bone.
+    pub fn matrices(&self, from: &Skeleton, world: &[Matrix4]) -> Vec<Matrix4> {
+        let bones = self.from.iter().zip(&self.to);
+        let bones = bones
+            .map(|(&own, &to)| matrix::multiply4x3(&from.bones[own].inverse_world, &world[to]));
+        bones.collect()
+    }
+}
+
+impl Mesh {
+    /// Whether it moves with a single bone, as one piece.
+    pub fn is_rigid(&self) -> bool {
+        self.bones.len() < 2
+    }
 }
