@@ -1,13 +1,15 @@
 //! Curves: how a position, an orientation, a scale or some other numbers change during an animation.
 
 pub mod bspline;
+mod pack;
 
-use std::array;
-use std::f32::consts::SQRT_2;
-
+use crate::build::{Builder, Made, POINTER, after};
 use crate::error::{FileError, damaged};
+use crate::file::Place;
 use crate::tree::{Kind, Object};
+use crate::types::Types;
 use bspline::MAX_DEGREE;
+use pack::Packing;
 
 /// The ways a file can store a curve, in the order of their numbers. The names say how many bits a knot (K) and a
 /// control (C) have, how many numbers a control stands for (D), and how many of them are stored (I).
@@ -58,19 +60,30 @@ pub struct Curve {
     rate: f32,
     step: f32,
     controls: Vec<f32>,
+    packing: Packing,
 }
 
-/// The ranges a packed quaternion's parts can have, as scale and offset in sixteenths of the square root of 2.
-/// Another eight have both negated.
-const QUATERNION_RANGES: [[f32; 2]; 8] = [
-    [16.0, -8.0],
-    [8.0, -4.0],
-    [4.0, -6.0],
-    [4.0, -2.0],
-    [4.0, 2.0],
-    [2.0, -2.0],
-    [2.0, -1.0],
-    [2.0, 0.0],
+/// What the types of the formats are called after `CurveData`.
+pub const TYPE_NAMES: [&str; 19] = [
+    "DaKeyframes32f",
+    "DaK32fC32f",
+    "DaIdentity",
+    "DaConstant32f",
+    "D3Constant32f",
+    "D4Constant32f",
+    "DaK16uC16u",
+    "DaK8uC8u",
+    "D4nK16uC15u",
+    "D4nK8uC7u",
+    "D3K16uC16u",
+    "D3K8uC8u",
+    "D9I1K16uC16u",
+    "D9I3K16uC16u",
+    "D9I1K8uC8u",
+    "D9I3K8uC8u",
+    "D3I1K32fC32f",
+    "D3I1K16uC16u",
+    "D3I1K8uC8u",
 ];
 
 impl Format {
@@ -185,6 +198,7 @@ impl Curve {
             rate: 1.0,
             step: 1.0,
             controls: Vec::new(),
+            packing: Packing::default(),
         };
         match format {
             Identity => {}
@@ -197,6 +211,179 @@ impl Curve {
         }
         curve.check()?;
         Ok(curve)
+    }
+
+    /// Packs a curve into `format`, which can lose precision. `controls` has `dimension` numbers for each knot, or for
+    /// each keyframe. Constants and keyframes need no `knots`, and an identity needs neither.
+    pub fn new(
+        format: Format,
+        degree: usize,
+        dimension: usize,
+        knots: &[f32],
+        controls: &[f32],
+    ) -> Result<Self, FileError> {
+        let own = format.dimension().unwrap_or(dimension);
+        if degree > MAX_DEGREE || dimension == 0 || own != dimension {
+            return damaged(format!(
+                "a {format:?} curve of degree {degree} for {dimension} numbers"
+            ));
+        }
+        let timed = !matches!(
+            format,
+            Identity | Keyframes32f | Constant32f | D3Constant32f | D4Constant32f
+        );
+        let count = controls.len() / dimension;
+        let right = match format {
+            Identity => controls.is_empty(),
+            _ => count > 0 && (!timed || count == knots.len()),
+        };
+        if !right || knots.first().is_some_and(|&knot| knot < 0.0) {
+            return damaged(format!(
+                "a {format:?} curve from {} knots and {count} controls",
+                knots.len()
+            ));
+        }
+        let mut curve = Self {
+            format,
+            degree,
+            dimension,
+            knots: Vec::new(),
+            rate: 1.0,
+            step: 1.0,
+            controls: controls.to_vec(),
+            packing: Packing::default(),
+        };
+        curve.check()?;
+        if timed {
+            curve.knots = knots.to_vec();
+            curve.check()?;
+            curve.pack_knots();
+        }
+        curve.packing = Packing::pack(format, dimension, controls);
+        if !curve.packing.stored.is_empty() {
+            curve.controls = curve.packing.unpack(format, dimension);
+        }
+        curve.check()?;
+        Ok(curve)
+    }
+
+    fn pack_knots(&mut self) {
+        if self.format.stored() == Kind::F32 {
+            return;
+        }
+        let last = self.knots[self.knots.len() - 1];
+        self.rate = pack::rate(self.format, last);
+        self.step = 1.0 / self.rate;
+        for knot in &mut self.knots {
+            // Without any time in it, everything is at the start.
+            *knot = match last {
+                0.0 => 0.0,
+                _ => (*knot * self.rate + 0.5).trunc(),
+            };
+        }
+    }
+
+    /// The same curve in another format, as good as that allows.
+    pub fn to_format(&self, format: Format) -> Result<Self, FileError> {
+        let knots: Vec<_> = (0..self.len()).map(|index| self.knot(index)).collect();
+        let knots = if self.is_keyframed() { &[] } else { &knots[..] };
+        Self::new(format, self.degree, self.dimension, knots, &self.controls)
+    }
+
+    /// Part `i` of each control becomes `part[from[i]] * scales[i] + offsets[i]`. Returns `false` and leaves the curve
+    /// alone where its format has no way to say that; another format may have.
+    pub fn remap(&mut self, from: &[usize], scales: &[f32], offsets: &[f32]) -> bool {
+        let size = self.dimension;
+        assert_eq!([from.len(), scales.len(), offsets.len()], [size; 3]);
+        assert!(from.iter().all(|&from| from < size));
+        if self.is_identity() {
+            return true;
+        }
+        if self.packing.stored.is_empty() {
+            for control in self.controls.chunks_exact_mut(size) {
+                let old = control.to_vec();
+                for (i, part) in control.iter_mut().enumerate() {
+                    *part = old[from[i]] * scales[i] + offsets[i];
+                }
+            }
+            return true;
+        }
+        let done = self.packing.remap(self.format, from, scales, offsets);
+        if done {
+            self.controls = self.packing.unpack(self.format, size);
+        }
+        done
+    }
+
+    /// Writes the curve, for a `Curve2` to refer to.
+    pub fn write(&self, out: &mut Builder, types: &Types) -> Result<Made, FileError> {
+        let name = format!("CurveData{}", TYPE_NAMES[self.format as usize]);
+        let Some(of) = types.named(&name) else {
+            return damaged(format!("no type {name}"));
+        };
+        let mut data = vec![self.format as u8, self.degree as u8];
+        let trunc = (self.rate.to_bits() >> 16) as u16;
+        let second = match self.format {
+            Keyframes32f | Identity => self.dimension as u16,
+            D4K16uC15u | D4K8uC7u => self.packing.ranges,
+            K32fC32f | Constant32f | D3Constant32f | D4Constant32f | D3I1K32fC32f => 0,
+            _ => trunc,
+        };
+        data.extend(second.to_le_bytes());
+        let mut lists = Vec::new();
+        let mut list = |data: &mut Vec<u8>, kind: Kind, parts: [&[f32]; 2]| {
+            let numbers = parts.into_iter().flatten().copied();
+            let bytes: Vec<u8> = match kind {
+                Kind::U8 => numbers.map(|number| number as u8).collect(),
+                Kind::U16 => numbers.flat_map(|n| (n as u16).to_le_bytes()).collect(),
+                _ => numbers.flat_map(f32::to_le_bytes).collect(),
+            };
+            data.extend(((parts[0].len() + parts[1].len()) as u32).to_le_bytes());
+            lists.push((data.len(), bytes));
+            data.extend([0; POINTER]);
+        };
+        let floats = |data: &mut Vec<u8>, numbers: &[f32]| {
+            data.extend(numbers.iter().flat_map(|number| number.to_le_bytes()));
+        };
+        let Packing {
+            stored,
+            scales,
+            offsets,
+            ..
+        } = &self.packing;
+        match self.format {
+            Identity => {}
+            D3Constant32f | D4Constant32f => floats(&mut data, &self.controls),
+            Keyframes32f | Constant32f => list(&mut data, Kind::F32, [&self.controls, &[]]),
+            K32fC32f => {
+                list(&mut data, Kind::F32, [&self.knots, &[]]);
+                list(&mut data, Kind::F32, [&self.controls, &[]]);
+            }
+            _ => {
+                match self.format {
+                    K16uC16u | K8uC8u => list(&mut data, Kind::F32, [scales, offsets]),
+                    D4K16uC15u | D4K8uC7u => floats(&mut data, &[self.rate]),
+                    _ => {
+                        floats(&mut data, scales);
+                        floats(&mut data, offsets);
+                    }
+                }
+                list(&mut data, self.format.stored(), [&self.knots, stored]);
+            }
+        }
+        // An identity ends in the middle of a word.
+        let size = types.size(of, POINTER);
+        assert_eq!(size, data.len(), "{name}");
+        let at: Place = out.room(size);
+        out.put(at, &data);
+        for (offset, bytes) in lists {
+            if !bytes.is_empty() {
+                let to = out.room(bytes.len());
+                out.put(to, &bytes);
+                out.point(after(at, offset), to);
+            }
+        }
+        Ok(Made { of, at })
     }
 
     fn read_knots(&mut self, data: &Object) -> Result<(), FileError> {
@@ -224,27 +411,33 @@ impl Curve {
             _ => f32::from_bits((data.integer("OneOverKnotScaleTrunc")? as u32) << 16),
         };
         self.step = 1.0 / self.rate;
-        self.controls = match format {
-            K32fC32f => stored,
-            D4K16uC15u | D4K8uC7u => quaternions(data, &stored, format)?,
-            _ => {
-                let (scales, offsets) = scales(data, format, self.dimension)?;
-                // Of a scale without shear, only the diagonal is stored.
-                let own = format.dimension().unwrap_or(0);
-                let part = |control: &[f32], i: usize| match (own, i % 4) {
-                    (9, 1..) => 0.0,
-                    (9, _) => {
-                        let i = i / 4 % width;
-                        control[i] * scales[i] + offsets[i]
-                    }
-                    _ => control[i % width] * scales[i] + offsets[i],
-                };
-                let controls = stored.chunks_exact(width);
-                let unpacked =
-                    controls.flat_map(|control| (0..self.dimension).map(move |i| part(control, i)));
-                unpacked.collect()
+        if format == K32fC32f {
+            self.controls = stored;
+            return Ok(());
+        }
+        self.packing.stored = stored;
+        let (dimension, packing) = (self.dimension, &mut self.packing);
+        match format {
+            D4K16uC15u | D4K8uC7u => {
+                packing.ranges = data.integer("ScaleOffsetTableEntries")? as u16;
             }
-        };
+            K16uC16u | K8uC8u => {
+                packing.scales = numbers(data, "ControlScaleOffsets", Kind::F32)?;
+                if packing.scales.len() != dimension * 2 {
+                    return damaged(format!("a curve without scales for {dimension} numbers"));
+                }
+                packing.offsets = packing.scales.split_off(dimension);
+            }
+            D9I1K16uC16u | D9I1K8uC8u => {
+                packing.scales = data.floats::<1>("ControlScale")?.to_vec();
+                packing.offsets = data.floats::<1>("ControlOffset")?.to_vec();
+            }
+            _ => {
+                packing.scales = data.floats::<3>("ControlScales")?.to_vec();
+                packing.offsets = data.floats::<3>("ControlOffsets")?.to_vec();
+            }
+        }
+        self.controls = packing.unpack(format, dimension);
         Ok(())
     }
 
@@ -394,62 +587,6 @@ pub fn identity(out: &mut [f32]) {
     }
 }
 
-/// Three parts of each quaternion are stored. The bits above them give the sign and the place of the largest one,
-/// which follows from the others.
-fn quaternions(data: &Object, stored: &[f32], format: Format) -> Result<Vec<f32>, FileError> {
-    let flag = if format == D4K16uC15u { 32768.0 } else { 128.0 };
-    let entries = data.integer("ScaleOffsetTableEntries")?;
-    let ranges: [_; 4] = array::from_fn(|i| {
-        let entry = (entries >> (i * 4)) as usize & 15;
-        let unit = if entry < 8 { SQRT_2 } else { -SQRT_2 } / 16.0;
-        let [scale, offset] = QUATERNION_RANGES[entry % 8].map(|value| value * unit);
-        (scale * (1.0 / (flag - 1.0)), offset)
-    });
-    let mut controls = Vec::with_capacity(stored.len() / 3 * 4);
-    for stored in stored.as_chunks::<3>().0 {
-        let flags = stored.map(|number| number >= flag);
-        let largest = usize::from(flags[1]) * 2 + usize::from(flags[2]);
-        let (mut control, mut sum) = ([0.0; 4], 0.0);
-        for (i, &number) in stored.iter().enumerate() {
-            let place = (largest + 1 + i) % 4;
-            let (scale, offset) = ranges[place];
-            let number = if flags[i] { number - flag } else { number };
-            control[place] = number * scale + offset;
-            sum += control[place] * control[place];
-        }
-        let left = f32::max(1.0 - sum, 0.0).sqrt();
-        control[largest] = if flags[0] { -left } else { left };
-        controls.extend(control);
-    }
-    Ok(controls)
-}
-
-/// What the stored numbers are multiplied with, and what is then added.
-fn scales(
-    data: &Object,
-    format: Format,
-    dimension: usize,
-) -> Result<(Vec<f32>, Vec<f32>), FileError> {
-    if matches!(format, K16uC16u | K8uC8u) {
-        let mut scales = numbers(data, "ControlScaleOffsets", Kind::F32)?;
-        if scales.len() != dimension * 2 {
-            return damaged(format!("a curve without scales for {dimension} numbers"));
-        }
-        let offsets = scales.split_off(dimension);
-        return Ok((scales, offsets));
-    }
-    Ok(match format {
-        D9I1K16uC16u | D9I1K8uC8u => (
-            data.floats::<1>("ControlScale")?.to_vec(),
-            data.floats::<1>("ControlOffset")?.to_vec(),
-        ),
-        _ => (
-            data.floats::<3>("ControlScales")?.to_vec(),
-            data.floats::<3>("ControlOffsets")?.to_vec(),
-        ),
-    })
-}
-
 fn numbers(data: &Object, name: &str, kind: Kind) -> Result<Vec<f32>, FileError> {
     let list = data.list(name)?;
     let Some(field) = list.structure().fields.first() else {
@@ -475,6 +612,7 @@ mod tests {
             rate: 1.0,
             step: 1.0,
             controls: controls.to_vec(),
+            packing: Packing::default(),
         }
     }
 
@@ -509,5 +647,33 @@ mod tests {
         for time in [0.0, 0.5, 1.0] {
             assert!((value(&curve, Moment::new(time, 1.0, 1.0)) - 1.0).abs() < 1e-5);
         }
+    }
+
+    #[test]
+    fn refuses_what_a_format_cannot_hold() {
+        let knots = [0.0, 1.0];
+        assert!(Curve::new(D4K8uC7u, 2, 3, &knots, &[0.0; 6]).is_err());
+        assert!(Curve::new(K8uC8u, 2, 3, &knots, &[0.0; 5]).is_err());
+        assert!(Curve::new(K8uC8u, 2, 3, &[1.0, 0.0], &[0.0; 6]).is_err());
+        assert!(Curve::new(K8uC8u, 2, 3, &knots, &[f32::NAN; 6]).is_err());
+        let mut curve = Curve::new(D9I1K8uC8u, 2, 9, &knots, &[1.0; 18]).unwrap();
+        let from: Vec<_> = (0..9).collect();
+        let before = curve.clone();
+        assert!(!curve.remap(
+            &from,
+            &[1.0, 1.0, 1.0, 1.0, 2.0, 1.0, 1.0, 1.0, 1.0],
+            &[0.0; 9]
+        ));
+        assert_eq!(curve, before);
+    }
+
+    #[test]
+    fn packs_close_to_the_original() {
+        let knots: Vec<f32> = (0..50).map(|i| i as f32 * 0.1).collect();
+        let controls: Vec<f32> = (0..200).map(|i| (i as f32 * 0.37).sin()).collect();
+        let curve = Curve::new(K16uC16u, 2, 4, &knots, &controls).unwrap();
+        assert!((0..50).all(|i| (curve.knot(i) - knots[i]).abs() < 1e-3));
+        let unpacked = (0..50).flat_map(|i| curve.control(i).to_vec());
+        assert!(unpacked.zip(controls).all(|(a, b)| (a - b).abs() < 1e-4));
     }
 }

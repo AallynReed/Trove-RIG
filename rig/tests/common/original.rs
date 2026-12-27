@@ -370,6 +370,39 @@ impl Original {
         made
     }
 
+    /// Builds a `Curve2` of the type.
+    pub fn build_curve(
+        &self,
+        of: Address,
+        degree: usize,
+        dimension: usize,
+        count: usize,
+        knots: &[f32],
+        controls: &[f32],
+    ) -> Address {
+        let builder = call!(self, "GrannyBeginCurve", (of => Address, degree as i32 => i32, dimension as i32 => i32, count as i32 => i32) -> Address);
+        if !knots.is_empty() {
+            call!(self, "GrannyPushCurveKnotArray", (builder => Address, knots.as_ptr() => *const f32) -> ());
+        }
+        if !controls.is_empty() {
+            call!(self, "GrannyPushCurveControlArray", (builder => Address, controls.as_ptr() => *const f32) -> ());
+        }
+        call!(self, "GrannyEndCurve", (builder => Address) -> Address)
+    }
+
+    /// The same curve with plain numbers.
+    pub fn plain_curve(&self, curve: Address, identity: &[f32]) -> Address {
+        call!(self, "GrannyCurveConvertToDaK32fC32f", (curve => Address, identity.as_ptr() => *const f32) -> Address)
+    }
+
+    pub fn free_curve(&self, curve: Address) {
+        call!(self, "GrannyFreeCurve", (curve => Address) -> ())
+    }
+
+    pub fn remap_curve(&self, curve: Address, from: &[i32], scales: &[f32], offsets: &[f32]) {
+        call!(self, "GrannyCurveScaleOffsetSwizzle", (curve => Address, from.len() as i32 => i32, scales.as_ptr() => *const f32, offsets.as_ptr() => *const f32, from.as_ptr() => *const i32) -> ())
+    }
+
     pub fn curve(&self, at: Address) -> OriginalCurve<'_> {
         OriginalCurve { original: self, at }
     }
@@ -525,6 +558,10 @@ impl OriginalCurve<'_> {
             call!(dll, "GrannyCurveIsConstantNotIdentity", (self.at => Address) -> bool),
             call!(dll, "GrannyCurveIsKeyframed", (self.at => Address) -> bool),
         ]
+    }
+
+    pub fn find_close_knot(&self, time: f32, start: i32) -> i32 {
+        call!(self.original, "GrannyCurveFindCloseKnot", (self.at => Address, time => f32, start => i32) -> i32)
     }
 
     pub fn find_knot(&self, time: f32) -> i32 {
