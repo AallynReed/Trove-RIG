@@ -247,7 +247,7 @@ impl Part {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Platform, TypeId, Types};
+    use crate::{Moment, Platform, TypeId, Types};
 
     struct Random(u64);
 

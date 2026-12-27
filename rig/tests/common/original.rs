@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::ffi::{CStr, CString, c_char, c_void};
 use std::{env, mem, ptr};
 
-use super::{Platform, TypeId, Types};
+use super::{Moment, Platform, TypeId, Types};
 
 type Address = *const u8;
 
@@ -370,6 +370,61 @@ impl Original {
         made
     }
 
+    pub fn curve(&self, at: Address) -> OriginalCurve<'_> {
+        OriginalCurve { original: self, at }
+    }
+
+    pub fn frame(&self, time: f32, duration: f32, step: f32) -> usize {
+        let mut context = [0u32; 5];
+        call!(self, "GrannySetContextFrameIndex", (context.as_mut_ptr() => *mut u32, time => f32, duration => f32, step => f32) -> ());
+        context[4] as usize
+    }
+
+    /// Position, orientation, and scale and shear of a transform track.
+    pub fn sample_track(&self, track: Address, at: &Moment) -> Vec<f32> {
+        let context = [
+            at.time.to_bits(),
+            at.duration.to_bits(),
+            at.loops_before.into(),
+            at.loops_after.into(),
+            at.frame as u32,
+        ];
+        let curves = [28, 12, 44].map(|offset| self.curve(track.wrapping_add(offset)));
+        // For each curve: nothing, a constant kept elsewhere, keyframes, or anything else.
+        let flags = curves.iter().rev().fold(0, |flags, curve| {
+            let [identity, _, keyframed] = curve.sorts();
+            flags << 2
+                | if identity {
+                    0
+                } else if keyframed {
+                    2
+                } else {
+                    3
+                }
+        });
+        let mut bound = [0u8; 128];
+        bound[3] = flags;
+        let mut out = [0.0f32; 17];
+        call!(self, "GrannySampleTrackUUULocal", (context.as_ptr() => *const u32, track => Address, bound.as_ptr() => Address, out.as_mut_ptr() => *mut f32) -> ());
+        out[1..].to_vec()
+    }
+
+    pub fn sample_bspline(
+        &self,
+        degree: usize,
+        normalize: bool,
+        knots: &[f32],
+        controls: &[f32],
+        t: f32,
+        out: &mut [f32],
+    ) {
+        let (knot, control) = (
+            knots[degree..].as_ptr(),
+            controls[degree * out.len()..].as_ptr(),
+        );
+        call!(self, "GrannySampleBSpline", (degree as i32 => i32, out.len() as i32 => i32, normalize => bool, knot => *const f32, control => *const f32, t => f32, out.as_mut_ptr() => *mut f32) -> ())
+    }
+
     pub fn type_size(&self, of: Address) -> usize {
         call!(self, "GrannyGetTotalObjectSize", (of => Address) -> i32) as usize
     }
@@ -440,4 +495,60 @@ pub unsafe fn pointer(at: Address) -> Address {
 /// `at` must lead to a text in the original's memory.
 pub unsafe fn text<'a>(at: Address) -> &'a [u8] {
     unsafe { CStr::from_ptr(at.cast()) }.to_bytes()
+}
+
+/// A curve in the original's memory.
+pub struct OriginalCurve<'a> {
+    original: &'a Original,
+    at: Address,
+}
+
+impl OriginalCurve<'_> {
+    pub fn counts(&self) -> [i32; 2] {
+        let dll = self.original;
+        [
+            call!(dll, "GrannyCurveGetKnotCount", (self.at => Address) -> i32),
+            call!(dll, "GrannyCurveGetDegree", (self.at => Address) -> i32),
+        ]
+    }
+
+    /// 0 for identities.
+    pub fn dimension(&self) -> i32 {
+        call!(self.original, "GrannyCurveGetDimension", (self.at => Address) -> i32)
+    }
+
+    /// Whether it is an identity, a constant or has keyframes.
+    pub fn sorts(&self) -> [bool; 3] {
+        let dll = self.original;
+        [
+            call!(dll, "GrannyCurveIsIdentity", (self.at => Address) -> bool),
+            call!(dll, "GrannyCurveIsConstantNotIdentity", (self.at => Address) -> bool),
+            call!(dll, "GrannyCurveIsKeyframed", (self.at => Address) -> bool),
+        ]
+    }
+
+    pub fn find_knot(&self, time: f32) -> i32 {
+        call!(self.original, "GrannyCurveFindKnot", (self.at => Address, time => f32) -> i32)
+    }
+
+    pub fn values(&self, count: usize, identity: &[f32]) -> (Vec<f32>, Vec<f32>) {
+        // Writes the value of an identity even when asked for none.
+        let mut knots = vec![0.0f32; count.max(1)];
+        let mut controls = vec![0.0f32; count.max(1) * identity.len()];
+        call!(self.original, "GrannyCurveExtractKnotValues", (
+            self.at => Address, 0 => i32, count as i32 => i32, knots.as_mut_ptr() => *mut f32, controls.as_mut_ptr() => *mut f32, identity.as_ptr() => *const f32
+        ) -> ());
+        knots.truncate(count);
+        controls.truncate(count * identity.len());
+        (knots, controls)
+    }
+
+    pub fn sample(&self, time: f32, duration: f32, loops: [bool; 2], identity: &[f32]) -> Vec<f32> {
+        let size = identity.len();
+        let mut out = vec![0.0f32; size];
+        call!(self.original, "GrannyEvaluateCurveAtT", (
+            size as i32 => i32, size == 4 => bool, loops[0] => bool, self.at => Address, loops[1] => bool, duration => f32, time => f32, out.as_mut_ptr() => *mut f32, identity.as_ptr() => *const f32
+        ) -> ());
+        out
+    }
 }

@@ -4,6 +4,7 @@ pub mod build;
 pub mod checksum;
 pub mod compression;
 pub mod convert;
+pub mod curve;
 pub mod file;
 pub mod strings;
 pub mod tree;
@@ -11,6 +12,7 @@ pub mod types;
 
 mod error;
 
+pub use curve::{Curve, Moment};
 pub use error::FileError;
 pub use file::{File, Limits, Place, Platform};
 pub use strings::Strings;
