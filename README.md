@@ -1,6 +1,6 @@
 # Trove-RIG
 
-An editor for Granny 3D rigs and animations (`.gr2`), a command line tool, and the library both are made with.
+An editor for Granny 3D rigs and animations (`.gr2`), a command line tool, an add-on for Blender, and the library.
 
 The app is on the [releases page](https://github.com/AallynReed/Trove-RIG/releases): a setup for Windows, and
 packages for Ubuntu, Debian, Fedora and Arch.
@@ -43,6 +43,23 @@ trove-rig-cli remove-text-tracks *.gr2 --output changed/
 Command lines for the original preprocessor work too, such as `RemoveTextTracks a.gr2 -output b.gr2`.
 
 To build it: `cargo build --release -p trove-rig-cli`.
+
+## The Blender add-on
+
+It imports and exports `.gr2` files in Blender 5.0 and newer: armatures, meshes with their weights, shape keys and
+textures, and animations. Open `File > Import > Granny` or drop files into the window. Animations without a mesh go onto
+the active armature if its bones have the same names.
+
+It needs `trove-rig-cli`, which comes with the app. If it is not found, choose it in the preferences of the add-on.
+Blender can't skew bones, so animations that do look a little different there, and the add-on says which.
+
+To build it: `blender --command extension build --source-dir blender/trove_rig`. Then choose the zip in
+`Edit > Preferences > Get Extensions > Install from Disk`. To test it with files of your own once it is
+installed:
+
+```powershell
+blender --background --python-exit-code 1 --python blender/test.py -- C:\results C:\hero.gr2 C:\hero.gr2+C:\run.gr2
+```
 
 ## The library
 

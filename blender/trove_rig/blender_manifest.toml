@@ -1,0 +1,15 @@
+schema_version = "1.0.0"
+
+id = "trove_rig"
+version = "0.1.0"
+name = "Trove-RIG"
+tagline = "Import and export Granny 3D models and animations"
+maintainer = "Aallyn"
+type = "add-on"
+website = "https://github.com/AallynReed/Trove-RIG"
+tags = ["Import-Export"]
+blender_version_min = "5.0.0"
+license = ["SPDX:AGPL-3.0-or-later"]
+
+[permissions]
+files = "Import and export files, and run trove-rig-cli"
