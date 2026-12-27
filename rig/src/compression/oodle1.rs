@@ -58,14 +58,14 @@ pub fn compress(data: &[u8], stops: [usize; 2], big_endian: bool) -> Option<Vec<
 }
 
 /// Arithmetic coder, the other way around from `Bits`.
-struct Writer {
+pub(crate) struct Writer {
     data: Vec<u8>,
     low: u32,
     range: u32,
 }
 
 impl Writer {
-    fn new() -> Self {
+    pub fn new() -> Self {
         Self {
             data: Vec::new(),
             low: 0,
@@ -73,11 +73,15 @@ impl Writer {
         }
     }
 
-    fn put(&mut self, start: u32, end: u32, total: u32) {
+    fn make_room(&mut self) {
         while self.range <= 0x80_0000 {
             self.shift();
             self.range <<= 8;
         }
+    }
+
+    pub fn put(&mut self, start: u32, end: u32, total: u32) {
+        self.make_room();
         let step = self.range / total;
         self.low += start * step;
         self.range = if end < total {
@@ -101,11 +105,12 @@ impl Writer {
         self.low = self.low << 8 & 0x7fff_ffff;
     }
 
-    fn uniform(&mut self, value: usize, total: usize) {
+    pub fn uniform(&mut self, value: usize, total: usize) {
         self.put(value as u32, value as u32 + 1, total as u32);
     }
 
-    fn finish(mut self) -> Vec<u8> {
+    pub fn finish(mut self) -> Vec<u8> {
+        self.make_room();
         for _ in 0..4 {
             self.shift();
         }
@@ -114,7 +119,7 @@ impl Writer {
 }
 
 /// Arithmetic decoder. `low` stays below `range`, whatever the input.
-struct Bits<'a> {
+pub(crate) struct Bits<'a> {
     data: &'a [u8],
     pos: usize,
     last: u8,
@@ -123,7 +128,7 @@ struct Bits<'a> {
 }
 
 impl<'a> Bits<'a> {
-    fn new(data: &'a [u8]) -> Option<Self> {
+    pub fn new(data: &'a [u8]) -> Option<Self> {
         let &last = data.first()?;
         Some(Self {
             data,
@@ -135,7 +140,7 @@ impl<'a> Bits<'a> {
     }
 
     /// Splits the range into `total` equal steps and finds the one the stream points at.
-    fn locate(&mut self, total: u32) -> Option<(u32, u32)> {
+    pub fn locate(&mut self, total: u32) -> Option<(u32, u32)> {
         while self.range <= 0x80_0000 {
             let next = match self.data.get(self.pos) {
                 Some(&byte) => byte,
@@ -153,7 +158,7 @@ impl<'a> Bits<'a> {
         Some((step, (self.low / step).min(total - 1)))
     }
 
-    fn take(&mut self, step: u32, start: u32, end: u32, total: u32) {
+    pub fn take(&mut self, step: u32, start: u32, end: u32, total: u32) {
         self.low -= start * step;
         self.range = if end < total {
             (end - start) * step
@@ -162,7 +167,7 @@ impl<'a> Bits<'a> {
         };
     }
 
-    fn uniform(&mut self, total: usize) -> Option<usize> {
+    pub fn uniform(&mut self, total: usize) -> Option<usize> {
         let total = total as u32;
         let (step, value) = self.locate(total)?;
         self.take(step, value, value + 1, total);
@@ -172,7 +177,7 @@ impl<'a> Bits<'a> {
 
 /// Adaptive statistics for one kind of value. Slot 0 is the escape that brings in a value not seen yet;
 /// `starts` lags behind `counts` until the next rebuild.
-struct Model {
+pub(crate) struct Model {
     counts: Vec<u16>,
     values: Vec<u16>,
     starts: Vec<u16>,
@@ -185,23 +190,33 @@ struct Model {
 }
 
 impl Model {
-    fn new(range: usize, max: usize) -> Self {
+    pub fn new(range: usize, max: usize) -> Self {
         let top = range.saturating_sub(1) as u32;
+        let limit = (top * 32).clamp(0x100, 0x3b38);
         Self {
             counts: vec![4],
             values: vec![0],
             starts: vec![0],
             max,
             total: 4,
-            limit: (top * 32).clamp(0x100, 0x3b38),
+            limit,
             rebuild_at: 8,
             gap: 4,
-            max_gap: (top * 2).max(0x80),
+            max_gap: (top * 2).min(limit / 2 - 0x20).max(0x80),
         }
     }
 
     /// The next value; one not seen yet is below `range`.
     fn read(&mut self, bits: &mut Bits, range: usize) -> Option<usize> {
+        self.read_or(bits, |bits| bits.uniform(range))
+    }
+
+    /// `new` reads a value not seen yet.
+    pub fn read_or<'a>(
+        &mut self,
+        bits: &mut Bits<'a>,
+        new: impl FnOnce(&mut Bits<'a>) -> Option<usize>,
+    ) -> Option<usize> {
         if self.total >= self.rebuild_at {
             self.rebuild();
         }
@@ -224,13 +239,18 @@ impl Model {
         if self.counts.len() > self.max {
             return None;
         }
-        let value = bits.uniform(range)?;
+        let value = new(bits)?;
         self.bring_in(value);
         Some(value)
     }
 
     /// Does all that `read` does to give this value.
     fn write(&mut self, out: &mut Writer, value: usize, range: usize) {
+        self.write_or(out, value, |out| out.uniform(value, range));
+    }
+
+    /// `new` writes a value not seen yet.
+    pub fn write_or(&mut self, out: &mut Writer, value: usize, new: impl FnOnce(&mut Writer)) {
         if self.total >= self.rebuild_at {
             self.rebuild();
         }
@@ -250,7 +270,7 @@ impl Model {
             out.uniform(slot - self.starts.len(), recent);
             self.count(slot, 2);
         } else {
-            out.uniform(value, range);
+            new(out);
             self.bring_in(value);
         }
     }

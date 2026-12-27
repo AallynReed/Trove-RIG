@@ -30,7 +30,7 @@ pub fn decompress(
 }
 
 /// Arithmetic decoder over 31 bits. The stream is made of 32-bit words, read from their lowest bit up.
-struct Bits<'a> {
+pub(crate) struct Bits<'a> {
     data: &'a [u8],
     big_endian: bool,
     at: usize,
@@ -40,7 +40,7 @@ struct Bits<'a> {
 }
 
 impl<'a> Bits<'a> {
-    fn new(data: &'a [u8], big_endian: bool) -> Option<Self> {
+    pub fn new(data: &'a [u8], big_endian: bool) -> Option<Self> {
         let mut bits = Self {
             data,
             big_endian,
@@ -72,13 +72,13 @@ impl<'a> Bits<'a> {
     }
 
     /// Which of `total` equal steps the stream points at.
-    fn locate(&self, total: u32) -> u32 {
+    pub fn locate(&self, total: u32) -> u32 {
         let range = u64::from(self.high - self.low) + 1;
         let at = u64::from(self.code - self.low) + 1;
         ((at * u64::from(total) - 1) / range) as u32
     }
 
-    fn take(&mut self, start: u32, count: u32, total: u32) -> Option<()> {
+    pub fn take(&mut self, start: u32, count: u32, total: u32) -> Option<()> {
         let range = u64::from(self.high - self.low) + 1;
         let part = |at: u32| (u64::from(at) * range / u64::from(total)) as u32;
         self.high = self.low + part(start + count) - 1;
@@ -98,7 +98,7 @@ impl<'a> Bits<'a> {
         }
     }
 
-    fn uniform(&mut self, total: usize) -> Option<usize> {
+    pub fn uniform(&mut self, total: usize) -> Option<usize> {
         let total = u32::try_from(total).ok().filter(|&total| total > 0)?;
         let value = self.locate(total);
         self.take(value, 1, total)?;
@@ -107,7 +107,7 @@ impl<'a> Bits<'a> {
 }
 
 /// Adaptive statistics for one kind of value. Slot 0 is the escape that brings in a value not seen yet.
-struct Model {
+pub(crate) struct Model {
     counts: Vec<u16>,
     values: Vec<u16>,
     total: u32,
@@ -116,7 +116,7 @@ struct Model {
 }
 
 impl Model {
-    fn new(unique: usize) -> Self {
+    pub fn new(unique: usize) -> Self {
         Self {
             counts: vec![3],
             values: vec![0],
@@ -127,6 +127,15 @@ impl Model {
 
     /// The next value; one not seen yet is below `range`.
     fn read(&mut self, bits: &mut Bits, range: usize) -> Option<usize> {
+        self.read_or(bits, |bits| bits.uniform(range))
+    }
+
+    /// `new` reads a value not seen yet.
+    pub fn read_or<'a>(
+        &mut self,
+        bits: &mut Bits<'a>,
+        new: impl FnOnce(&mut Bits<'a>) -> Option<usize>,
+    ) -> Option<usize> {
         if self.total >= RESCALE {
             self.rescale();
         }
@@ -145,7 +154,7 @@ impl Model {
         if self.counts.len() > self.unique {
             return None;
         }
-        let value = bits.uniform(range)?;
+        let value = new(bits)?;
         self.values.push(value as u16);
         self.counts.push(2);
         self.total += 2;

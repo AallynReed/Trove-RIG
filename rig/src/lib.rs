@@ -26,6 +26,7 @@ pub mod rows;
 pub mod scene;
 pub mod skeleton;
 pub mod strings;
+pub mod texture;
 pub mod transform;
 pub mod tree;
 pub mod types;
