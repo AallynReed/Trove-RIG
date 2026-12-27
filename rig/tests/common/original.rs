@@ -35,7 +35,7 @@ pub struct Variant {
 }
 
 macro_rules! call {
-    ($dll:expr, $name:literal, ($($value:expr => $kind:ty),*) -> $back:ty) => {{
+    ($dll:expr, $name:expr, ($($value:expr => $kind:ty),*) -> $back:ty) => {{
         let function: unsafe extern "system" fn($($kind),*) -> $back =
             unsafe { std::mem::transmute($dll.address($name)) };
         unsafe { function($($value),*) }

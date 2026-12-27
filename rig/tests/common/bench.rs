@@ -48,7 +48,11 @@ impl Check {
             self.only_close += 1;
             good = true;
         }
-        self.that(what, good, || format!("{ours:?} instead of {theirs:?}"));
+        self.that(what, good, || {
+            let pairs = ours.iter().zip(theirs).enumerate();
+            let wrong: Vec<_> = pairs.filter(|(_, pair)| !same(*pair)).collect();
+            format!("{wrong:?} of {}", ours.len())
+        });
     }
 
     pub fn pose(&mut self, what: &'static str, ours: &Pose, theirs: &TheirPose) {

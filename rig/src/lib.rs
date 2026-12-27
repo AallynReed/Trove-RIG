@@ -11,6 +11,7 @@ pub mod convert;
 pub mod curve;
 pub mod extra;
 pub mod file;
+pub mod ik;
 pub mod layout;
 mod lod;
 pub mod mask;
