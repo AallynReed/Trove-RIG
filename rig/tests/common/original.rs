@@ -30,10 +30,12 @@ pub struct Variant {
 macro_rules! call {
     ($dll:expr, $name:literal, ($($value:expr => $kind:ty),*) -> $back:ty) => {{
         let function: unsafe extern "system" fn($($kind),*) -> $back =
-            unsafe { mem::transmute($dll.address($name)) };
+            unsafe { std::mem::transmute($dll.address($name)) };
         unsafe { function($($value),*) }
     }};
 }
+#[allow(unused_imports)]
+pub(crate) use call;
 
 impl Original {
     pub fn load() -> Self {

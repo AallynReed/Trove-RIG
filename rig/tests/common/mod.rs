@@ -49,3 +49,13 @@ pub fn finish(what: &str, good: usize, bad: &[(PathBuf, String)]) {
     }
     assert!(bad.is_empty() && good > 0, "{what}");
 }
+
+/// Numbers from 0 up to 1, the same ones for the same seed.
+pub fn random(mut state: u32) -> impl FnMut() -> f32 {
+    move || {
+        state ^= state << 13;
+        state ^= state >> 17;
+        state ^= state << 5;
+        (state >> 8) as f32 / (1 << 24) as f32
+    }
+}

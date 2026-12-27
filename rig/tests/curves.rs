@@ -9,6 +9,7 @@ use std::fs;
 
 use common::both::{Both, numbered};
 use common::original::{Original, OriginalCurve, Variant};
+use common::random;
 use trove_rig::build::{Builder, POINTER};
 use trove_rig::convert::convert;
 use trove_rig::curve::{Format, bspline, identity};
@@ -340,13 +341,7 @@ fn packs_like_the_original() {
     let types = Types::standard();
     let copies = original.copy_types(&types);
     let of = original.exported_type("GrannyCurve2Type");
-    let mut state = 7u32;
-    let mut random = move || {
-        state ^= state << 13;
-        state ^= state >> 17;
-        state ^= state << 5;
-        (state >> 8) as f32 / (1 << 24) as f32
-    };
+    let mut random = random(7);
     let (mut packed, mut remapped, mut refused) = (0, 0, 0);
     let mut problems = BTreeMap::<String, (usize, String)>::new();
     for round in 0..76_000 {

@@ -8,6 +8,7 @@ use std::rc::Rc;
 use crate::error::{FileError, damaged};
 use crate::file::{File, Place, swap};
 use crate::strings::Strings;
+use crate::transform::Transform;
 
 const MAX_NESTING: usize = 16;
 /// Paid for each entry of a list or type, because even a one-byte struct can turn into something large.
@@ -524,11 +525,15 @@ impl<'a> Object<'a> {
         }
     }
 
-    /// The flags, then position, orientation and scale/shear in one row.
-    pub fn transform(&self, name: &str) -> Result<(u32, [f32; 16]), FileError> {
+    pub fn transform(&self, name: &str) -> Result<Transform, FileError> {
         match self.field(name, &[Kind::Transform])? {
-            Some((_, bytes)) => Ok((u32_at(bytes, 0), floats(&bytes[4..]))),
-            None => Ok((0, [0.0; 16])),
+            Some((_, bytes)) => Ok(Transform {
+                parts: u32_at(bytes, 0),
+                position: floats(&bytes[4..]),
+                orientation: floats(&bytes[16..]),
+                scale_shear: floats(&bytes[32..]),
+            }),
+            None => Ok(Transform::IDENTITY),
         }
     }
 

@@ -1,6 +1,6 @@
 use trove_rig::build::{Builder, POINTER};
 use trove_rig::convert::convert;
-use trove_rig::{File, Kind, Member, Place, Tree, TypeId, Types};
+use trove_rig::{File, Kind, Member, Place, Transform, Tree, TypeId, Types};
 
 fn member(name: &str, kind: Kind, of: Option<TypeId>, width: i32) -> Member {
     Member {
@@ -89,8 +89,8 @@ fn converts_an_old_animation() {
         .unwrap();
     assert_eq!(group.text("Name").unwrap(), None);
     // An empty transform changes nothing.
-    let (_, placement) = group.transform("InitialPlacement").unwrap();
-    assert_eq!(placement[6..11], [1.0, 1.0, 0.0, 0.0, 0.0]);
+    let placement = group.transform("InitialPlacement").unwrap();
+    assert_eq!(placement, Transform::IDENTITY);
     let track = group
         .list("TransformTracks")
         .unwrap()
