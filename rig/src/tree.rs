@@ -79,7 +79,7 @@ impl<'a> Tree<'a> {
         })
     }
 
-    fn charge(&self, amount: usize) -> Result<(), FileError> {
+    pub(crate) fn charge(&self, amount: usize) -> Result<(), FileError> {
         match self.budget.get().checked_sub(amount) {
             Some(left) => {
                 self.budget.set(left);
@@ -231,7 +231,7 @@ fn u32_at(bytes: &[u8], at: usize) -> u32 {
     u32::from_le_bytes(array::from_fn(|i| bytes[at + i]))
 }
 
-fn moved(at: Place, by: usize) -> Result<Place, FileError> {
+pub(crate) fn moved(at: Place, by: usize) -> Result<Place, FileError> {
     let by = u32::try_from(by).ok();
     match by.and_then(|by| at.offset.checked_add(by)) {
         Some(offset) => Ok(Place { offset, ..at }),
@@ -405,12 +405,11 @@ fn padded(bytes: &[u8]) -> [u8; 4] {
     array::from_fn(|i| bytes.get(i).copied().unwrap_or(0))
 }
 
-fn half(bits: u16) -> f32 {
+pub(crate) fn half(bits: u16) -> f32 {
     let (exponent, fraction) = (i32::from(bits >> 10 & 31), f32::from(bits & 1023));
     let size = match exponent {
         0 => fraction * 2f32.powi(-24),
-        31 if fraction == 0.0 => f32::INFINITY,
-        31 => f32::NAN,
+        31 => f32::from_bits(0x7f80_0000 | u32::from(bits & 1023) << 13),
         _ => (1024.0 + fraction) * 2f32.powi(exponent - 25),
     };
     if bits >> 15 == 0 { size } else { -size }

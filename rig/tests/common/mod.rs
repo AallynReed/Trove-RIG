@@ -3,6 +3,8 @@
 use trove_rig::{Platform, TypeId, Types};
 
 #[cfg(windows)]
+pub mod both;
+#[cfg(windows)]
 pub mod original;
 
 use std::path::{Path, PathBuf};
@@ -33,4 +35,17 @@ fn collect(folder: &Path, found: &mut Vec<PathBuf>) {
             found.push(path);
         }
     }
+}
+
+pub fn u32_at(bytes: &[u8]) -> u32 {
+    u32::from_le_bytes(bytes[..4].try_into().unwrap())
+}
+
+/// Prints the first few problems and fails if there are any.
+pub fn finish(what: &str, good: usize, bad: &[(PathBuf, String)]) {
+    println!("{what}: {good} good, {} bad", bad.len());
+    for (path, problem) in bad.iter().take(20) {
+        println!("  {}: {problem}", path.display());
+    }
+    assert!(bad.is_empty() && good > 0, "{what}");
 }

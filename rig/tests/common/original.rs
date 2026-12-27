@@ -207,6 +207,34 @@ impl Original {
         (!end.is_null()).then(|| (end as usize - whole as usize) / 44)
     }
 
+    /// The converted tree has to be freed by its object.
+    pub fn convert_tree(&self, root: Variant, target: Address) -> Variant {
+        let object = call!(self, "GrannyConvertTree", (
+            root.of => Address, root.object => Address, target => Address, ptr::null() => Address, ptr::null_mut() => *mut u64
+        ) -> Address);
+        assert!(!object.is_null());
+        Variant { of: target, object }
+    }
+
+    pub fn free(&self, at: Address) {
+        call!(self, "GrannyFreeBuilderResult", (at => Address) -> ())
+    }
+
+    pub fn convert_struct(
+        &self,
+        types: &Types,
+        source: TypeId,
+        target: TypeId,
+        data: &[u8],
+    ) -> Vec<u8> {
+        let copies = self.copy_types(types);
+        let mut out = vec![0xee; types.size(target, 8)];
+        call!(self, "GrannyConvertSingleObject", (
+            copies[&source] => Address, data.as_ptr() => Address, copies[&target] => Address, out.as_mut_ptr() => *mut u8, ptr::null() => Address
+        ) -> ());
+        out
+    }
+
     pub fn type_size(&self, of: Address) -> usize {
         call!(self, "GrannyGetTotalObjectSize", (of => Address) -> i32) as usize
     }

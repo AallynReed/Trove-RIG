@@ -1,7 +1,9 @@
-//! Reads Granny 3D files, format revisions 6 and 7.
+//! Reads Granny 3D files, format revisions 6 and 7, and converts what is in them.
 
+pub mod build;
 pub mod checksum;
 pub mod compression;
+pub mod convert;
 pub mod file;
 pub mod strings;
 pub mod tree;
