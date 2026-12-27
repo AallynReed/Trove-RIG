@@ -47,6 +47,115 @@ pub struct Level {
     pub pixels: Vec<u8>,
 }
 
+/// What a map of a material is for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Surface {
+    Ambient,
+    Diffuse,
+    Specular,
+    Glow,
+    Opacity,
+    Bump,
+    Reflection,
+    Refraction,
+    Displacement,
+}
+
+impl Surface {
+    /// What the programs that make models call it.
+    pub fn names(self) -> &'static [&'static str] {
+        match self {
+            Self::Ambient => &[
+                "Ambient Color",
+                "Umgebungsfarbe",
+                "BaseColor",
+                "ambience",
+                "ambient",
+            ],
+            Self::Diffuse => &[
+                "color",
+                "Diffuse Color",
+                "RenderMaterial",
+                "Streufarben",
+                "BaseColor",
+                "diffuse",
+            ],
+            Self::Specular => &[
+                "specularColor",
+                "Specular Color",
+                "Specular Level",
+                "Glanzfarben",
+                "Specularity",
+                "specular",
+            ],
+            Self::Glow => &[
+                "incandescence",
+                "Self-Illumination",
+                "Luminosity",
+                "radiance",
+            ],
+            Self::Opacity => &["Opacity", "Transparency"],
+            Self::Bump => &[
+                "normalCamera",
+                "Bump",
+                "Relief",
+                "3D-Verschiebung",
+                "normspec",
+            ],
+            Self::Reflection => &["Reflection", "Reflexion", "ReflectionImage", "reflectivity"],
+            Self::Refraction => &[
+                "Refraction",
+                "Refraktion",
+                "RefractionImage",
+                "index_of_refraction",
+            ],
+            Self::Displacement => &["Displacement"],
+        }
+    }
+
+    /// Small and capital letters are the same here.
+    pub fn is_called(self, name: &str) -> bool {
+        self.names()
+            .iter()
+            .any(|own| own.eq_ignore_ascii_case(name))
+    }
+}
+
+/// The first material with a texture: this one, or one of its maps, their maps and so on.
+pub fn textured(materials: &[Material], material: usize) -> Option<usize> {
+    let mut seen = vec![false; materials.len()];
+    let mut left = vec![material];
+    while let Some(material) = left.pop() {
+        if std::mem::replace(&mut seen[material], true) {
+            continue;
+        }
+        if materials[material].texture.is_some() {
+            return Some(material);
+        }
+        left.extend(
+            materials[material]
+                .maps
+                .iter()
+                .rev()
+                .filter_map(|(_, map)| *map),
+        );
+    }
+    None
+}
+
+/// The material with a texture behind the first map whose name fits.
+pub fn map_named(
+    materials: &[Material],
+    material: usize,
+    fits: impl Fn(&str) -> bool,
+) -> Option<usize> {
+    let mut maps = materials[material]
+        .maps
+        .iter()
+        .filter(|(name, _)| fits(name));
+    maps.find_map(|(_, map)| textured(materials, (*map)?))
+}
+
 impl Material {
     pub(crate) fn read<'a>(
         object: &Object<'a>,
