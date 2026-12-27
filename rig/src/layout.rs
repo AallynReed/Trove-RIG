@@ -5,11 +5,21 @@ use std::rc::Rc;
 
 use crate::compression::Compression;
 use crate::error::{FileError, damaged};
+use crate::extra::Link;
 use crate::file::{File, Mixed, Place, Platform, Pointer, Section};
+use crate::scene::Part;
 use crate::strings::Strings;
-use crate::tree::{Kind, Tree, Type, moved};
+use crate::tree::{Kind, Object, Tree, Type, moved};
 
 const VERSION: u32 = 7;
+
+const STANDARD_SECTIONS: usize = 8;
+const RIGID_VERTICES: u32 = 1;
+const RIGID_INDICES: u32 = 2;
+const VERTICES: u32 = 3;
+const INDICES: u32 = 4;
+const PIXELS: u32 = 5;
+const TYPES: u32 = 6;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Layout {
@@ -40,6 +50,54 @@ impl Layout {
         }
     }
 
+    /// How exporters lay out a file with a `FileInfo` as its root, so that a game can drop the vertices, indices and
+    /// pixels once they are on the graphics card.
+    pub fn standard(tree: &Tree) -> Result<Self, FileError> {
+        let mut chosen = HashMap::new();
+        let mut put = |object: &Object, name: &str, section: u32| -> Result<(), FileError> {
+            let list = object.list(name)?;
+            if !list.is_empty() {
+                chosen.insert(list.place(), section);
+            }
+            Ok(())
+        };
+        let root = tree.root()?;
+        for mesh in root.list("Meshes")?.iter() {
+            let mesh = mesh?;
+            let (vertices, indices) = match mesh.list("BoneBindings")?.len() {
+                0 | 1 => (RIGID_VERTICES, RIGID_INDICES),
+                _ => (VERTICES, INDICES),
+            };
+            if let Some(topology) = mesh.object("PrimaryTopology")? {
+                put(&topology, "Indices", indices)?;
+                put(&topology, "Indices16", indices)?;
+            }
+            if let Some(data) = mesh.object("PrimaryVertexData")? {
+                put(&data, "Vertices", vertices)?;
+            }
+            for morph in mesh.list("MorphTargets")?.iter() {
+                if let Some(data) = morph?.object("VertexData")? {
+                    put(&data, "Vertices", vertices)?;
+                }
+            }
+        }
+        for texture in root.list("Textures")?.iter() {
+            for image in texture?.list("Images")?.iter() {
+                for level in image?.list("MIPLevels")?.iter() {
+                    put(&level?, "PixelBytes", PIXELS)?;
+                }
+            }
+        }
+        Ok(Self {
+            platform: tree.file().platform,
+            sections: vec![(Compression::None, 4); STANDARD_SECTIONS],
+            types: TYPES,
+            objects: 0,
+            chosen,
+            keep: false,
+        })
+    }
+
     /// Writes the file anew, without what nothing refers to and with only one of each text and type.
     pub fn apply(&self, file: &File) -> Result<File, FileError> {
         let tree = Tree::with_budget(file, usize::MAX);
@@ -51,6 +109,18 @@ impl Layout {
         Ok(self.lay(tree, of, at, None)?.0)
     }
 
+    /// Leaves out what the scene of this tree has listed, and says where it would be.
+    pub(crate) fn lay_apart(
+        &self,
+        tree: &Tree,
+        of: Place,
+        at: Place,
+    ) -> Result<(File, Vec<Link>), FileError> {
+        let mut links = Vec::new();
+        let (file, _) = self.work(tree, of, at, None, Some(&mut links))?;
+        Ok((file, links))
+    }
+
     /// Also gives the texts in it. With a database, the file only has their numbers there.
     pub(crate) fn lay(
         &self,
@@ -58,6 +128,17 @@ impl Layout {
         of: Place,
         at: Place,
         strings: Option<&Strings>,
+    ) -> Result<(File, Vec<Vec<u8>>), FileError> {
+        self.work(tree, of, at, strings, None)
+    }
+
+    fn work(
+        &self,
+        tree: &Tree,
+        of: Place,
+        at: Place,
+        strings: Option<&Strings>,
+        links: Option<&mut Vec<Link>>,
     ) -> Result<(File, Vec<Vec<u8>>), FileError> {
         let file = tree.file();
         let count = self.sections.len();
@@ -79,6 +160,7 @@ impl Layout {
             pointers: vec![Vec::new(); count],
             mixed: vec![Vec::new(); count],
             left: Vec::new(),
+            links: links.is_some().then(Vec::new),
         };
         let root = job.run(Step::Object(of, at, None))?;
         let root_type = job.run(Step::Type(of, None))?;
@@ -86,6 +168,13 @@ impl Layout {
             return damaged("no root");
         };
         let (root, root_type) = (job.place(root), job.place(root_type));
+        if let (Some(links), Some(found)) = (links, &job.links) {
+            links.extend(found.iter().map(|&(from, (part, place))| Link {
+                from: job.place(from),
+                part,
+                place,
+            }));
+        }
         let file = File {
             platform: self.platform,
             version: VERSION,
@@ -156,6 +245,7 @@ struct Job<'a> {
     pointers: Vec<Vec<(Spot, Spot)>>,
     mixed: Vec<Vec<(Spot, u32, Spot)>>,
     left: Vec<Step>,
+    links: Option<Vec<(Spot, (Part, usize))>>,
 }
 
 impl Job<'_> {
@@ -172,6 +262,12 @@ impl Job<'_> {
         let start = self.left.len();
         let (to, wanted) = match step {
             Step::Object(of, at, wanted) => {
+                if let (Some(links), Some(Wanted::By(from))) = (&mut self.links, wanted)
+                    && let Some(listed) = self.tree.listed(at)
+                {
+                    links.push((from, listed));
+                    return Ok(None);
+                }
                 let known = self.written.get(&at).copied();
                 let to = match known {
                     Some(known) => known,

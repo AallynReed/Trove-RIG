@@ -3,6 +3,7 @@
 pub mod animation;
 pub mod axes;
 pub mod build;
+pub mod bundle;
 pub mod camera;
 pub mod checksum;
 pub mod compression;

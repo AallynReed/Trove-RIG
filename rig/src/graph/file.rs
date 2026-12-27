@@ -12,7 +12,7 @@ use crate::error::FileError;
 use crate::extra::Extra;
 use crate::file::{File, Place};
 use crate::tree::{Kind, Object, Tree};
-use crate::types::{Member, TypeId};
+use crate::types::{Member, TypeId, Types};
 
 /// Not one that the original knows, so it goes by the names in the file and not by their order.
 const TYPE_TAG: u32 = 0x5249_4701;
@@ -95,7 +95,11 @@ impl<'a> Found<'a> {
 
 impl Graph {
     pub fn read(tree: &Tree) -> Result<Self, FileError> {
-        let root = tree.root()?;
+        Self::read_from(&tree.root()?)
+    }
+
+    /// Reads a graph that is not the root of its file.
+    pub fn read_from(root: &Object) -> Result<Self, FileError> {
         let Some(machine) = root.object("StateMachine")? else {
             return damaged("no state machine");
         };
@@ -149,8 +153,8 @@ impl Graph {
                 root.text("RetargetSourceModelNameHint")?,
                 root.integer("RetargetSourceModelIndexHint")?,
             ),
-            editor: Extra::read(&root, "EditorData")?,
-            extra: Extra::read(&root, "ExtendedData")?,
+            editor: Extra::read(root, "EditorData")?,
+            extra: Extra::read(root, "ExtendedData")?,
         })
     }
 
@@ -289,6 +293,13 @@ fn numbered<I: Ord, T>(
         .zip(items)
         .map(|(i, item)| Ok((id(i), item?)))
         .collect()
+}
+
+/// The type of what a graph's file has as its root, with the standard ones.
+pub(crate) fn types() -> (Types, TypeId) {
+    let mut kinds = Kinds::new();
+    let root = root_type(&mut kinds);
+    (kinds.types, root)
 }
 
 fn root_type(kinds: &mut Kinds) -> TypeId {

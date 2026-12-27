@@ -334,6 +334,7 @@ impl MeshBuilder {
                 .map(|t| t.map_or(-1, |t| moved[t]))
                 .collect(),
             neighbors,
+            wide: true,
             polygon_starts: std::mem::take(&mut self.polygon_starts),
             polygons: std::mem::take(&mut self.polygons),
             ..Default::default()

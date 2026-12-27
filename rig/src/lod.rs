@@ -1,24 +1,78 @@
 //! Measures which tracks matter.
 
 use crate::animation::Animation;
+use crate::error::{FileError, damaged};
 use crate::matrix::IDENTITY4;
 use crate::mesh::{Mesh, MeshBinding};
 use crate::player::{Binding, Match, NEEDED};
 use crate::pose::Pose;
+use crate::scene::Scene;
 use crate::skeleton::Skeleton;
 use crate::world::WorldPose;
 
+impl Scene {
+    /// Gives the first model another mesh, of this size around a bone, for something that isn't there yet.
+    pub fn add_stand_in(&mut self, shape: &Mesh, bone: &str, size: f32) -> Result<(), FileError> {
+        let model = self.models.first_mut();
+        let skeleton = model.as_ref().and_then(|model| model.skeleton);
+        let place = skeleton.and_then(|i| self.skeletons[i].bone_named_like(bone));
+        let (Some(model), Some(skeleton), Some(place)) = (model, skeleton, place) else {
+            return damaged(format!("no bone {bone}"));
+        };
+        let mut bones = shape.bones.clone();
+        bones.truncate(1);
+        for own in &mut bones {
+            own.name = self.skeletons[skeleton].bones[place].name.clone();
+            own.least = own.least.map(|v| v * size);
+            own.most = own.most.map(|v| v * size);
+        }
+        model.meshes.push(Some(self.meshes.len()));
+        self.meshes.push(Mesh {
+            name: shape.name.clone(),
+            bones,
+            ..Mesh::default()
+        });
+        Ok(())
+    }
+
+    /// Finds out for each track how far off the meshes of these models get without it, and says for how many groups
+    /// of tracks there is a model with a mesh.
+    pub fn measure_tracks(&mut self, models: &Self) -> usize {
+        let mut found = 0;
+        for animation in &mut self.animations {
+            for model in &models.models {
+                let (Some(group), Some(skeleton)) =
+                    (animation.group_for_model(&model.name), model.skeleton)
+                else {
+                    continue;
+                };
+                let skeleton = &models.skeletons[skeleton];
+                let meshes = model.meshes.iter().flatten().map(|&mesh| {
+                    let mesh = &models.meshes[mesh];
+                    (mesh, MeshBinding::new(mesh, skeleton, skeleton).0)
+                });
+                let meshes: Vec<_> = meshes.collect();
+                if !meshes.is_empty() {
+                    let errors = animation.lod_errors(group, skeleton, &meshes);
+                    animation.groups[group].lod_errors = errors;
+                    found += 1;
+                }
+            }
+        }
+        found
+    }
+}
+
 impl Animation {
-    /// How far the boxes around the bones of a mesh get off if a track stays at its start, for each track of a group.
-    /// Tracks without a bone can't be left out.
+    /// How far the boxes around the bones of meshes get off at most if a track stays at its start, for each track of
+    /// a group. Tracks without a bone can't be left out.
     ///
-    /// For more meshes the largest errors count. They belong into `TrackGroup::lod_errors`.
+    /// They belong into `TrackGroup::lod_errors`.
     pub fn lod_errors(
         &self,
         group: usize,
         skeleton: &Skeleton,
-        mesh: &Mesh,
-        binding: &MeshBinding,
+        meshes: &[(&Mesh, MeshBinding)],
     ) -> Vec<f32> {
         let group = &self.groups[group];
         let mut errors = vec![NEEDED; group.tracks.len()];
@@ -26,6 +80,13 @@ impl Animation {
         for track in bound.iter().flatten() {
             errors[track.track] = 0.0;
         }
+        let boxes = meshes.iter().flat_map(|(mesh, binding)| {
+            let bones = mesh.bones.iter().zip(&binding.to);
+            bones.map(|(part, &to)| (to, part.least, part.most))
+        });
+        let mut boxes: Vec<_> = boxes.collect();
+        boxes.sort_by_key(|own| own.0);
+        boxes.dedup();
         let steps = self.duration / self.time_step + 0.5;
         if !(0.0..i32::MAX as f32).contains(&steps) {
             return errors;
@@ -44,21 +105,21 @@ impl Animation {
             without.bones.copy_from_slice(&whole.bones);
             for (bone, track) in bound.iter().enumerate() {
                 let Some(track) = track else { continue };
+                if pose.bones()[bone].local == track.start {
+                    continue;
+                }
                 let moved = std::mem::replace(&mut pose.bones_mut()[bone].local, track.start);
                 without.build(skeleton, &pose, &IDENTITY4, bone..count);
                 pose.bones_mut()[bone].local = moved;
                 let error = &mut errors[track.track];
-                for (part, &to) in mesh.bones.iter().zip(&binding.to) {
-                    if to < bone {
+                let first = boxes.partition_point(|own| own.0 < bone);
+                for &(to, least, most) in &boxes[first..] {
+                    if whole.bones[to] == without.bones[to] {
                         continue;
                     }
                     for corner in 0..8 {
                         let v: [f32; 3] = std::array::from_fn(|i| {
-                            let side = if corner >> i & 1 == 0 {
-                                &part.least
-                            } else {
-                                &part.most
-                            };
+                            let side = if corner >> i & 1 == 0 { &least } else { &most };
                             side[i]
                         });
                         let place = |pose: &WorldPose, i: usize| {

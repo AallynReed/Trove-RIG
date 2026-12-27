@@ -1,6 +1,7 @@
 //! Shapes: vertices, the triangles between them, and what moves them.
 
 pub mod builder;
+pub(crate) mod order;
 mod tangents;
 
 use crate::build::Fill;
@@ -332,10 +333,11 @@ impl Rows {
     /// their lengths in proportion.
     pub fn change_vertices(&mut self, by: &Similarity, normalize: bool, deltas: bool) {
         if let Some(mut positions) = self.floats::<3>("Position") {
-            let offset = if deltas { [0.0; 3] } else { by.offset };
             for position in &mut positions {
-                let moved = matrix::apply3(&by.matrix, position);
-                *position = std::array::from_fn(|i| moved[i] + offset[i]);
+                *position = matrix::apply3(&by.matrix, position);
+                if !deltas {
+                    *position = std::array::from_fn(|i| position[i] + by.offset[i]);
+                }
             }
             self.set_floats("Position", &positions);
         }

@@ -1,14 +1,28 @@
-//! Data next to the usual, of whatever type somebody gave it.
+//! What games and tools attach to things, with types of their own.
 
 use crate::compression::Compression;
 use crate::error::FileError;
-use crate::file::{File, Platform};
+use crate::file::{File, Place, Platform};
 use crate::layout::Layout;
+use crate::scene::Part;
 use crate::tree::Object;
 
-/// An object of any type with everything it refers to, as a file of its own.
+/// Another thing of the scene that extra data refers to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Link {
+    /// Where the pointer to it is.
+    pub from: Place,
+    pub part: Part,
+    pub place: usize,
+}
+
+/// The object is the root of a file of its own.
 #[derive(Clone, Debug, PartialEq)]
-pub struct Extra(pub File);
+pub struct Extra {
+    pub file: File,
+    /// These aren't in the file.
+    pub links: Vec<Link>,
+}
 
 impl Extra {
     pub fn read(object: &Object, name: &str) -> Result<Option<Self>, FileError> {
@@ -23,9 +37,9 @@ impl Extra {
             chosen: Default::default(),
             keep: false,
         };
-        let mut file = layout.apply_to(object.tree(), of, at)?;
+        let (mut file, links) = layout.lay_apart(object.tree(), of, at)?;
         // The tag is about the file it comes from.
         file.type_tag = 0;
-        Ok(Some(Self(file)))
+        Ok(Some(Self { file, links }))
     }
 }

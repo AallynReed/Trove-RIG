@@ -5,16 +5,26 @@ use std::collections::HashMap;
 use crate::animation::{Animation, TrackGroup};
 use crate::axes::Axes;
 use crate::build::{Builder, Fill};
+use crate::compression::Compression;
+use crate::convert::convert_sharing;
 use crate::error::{FileError, damaged};
 use crate::extra::Extra;
-use crate::file::{File, Place};
+use crate::file::{File, Place, Platform};
+use crate::layout::Layout;
 use crate::material::{Material, Texture};
 use crate::matrix;
 use crate::mesh::{Mesh, Topology, Vertices};
 use crate::skeleton::Skeleton;
 use crate::transform::{Similarity, Transform};
-use crate::tree::Object;
+use crate::tree::{Object, Tree};
 use crate::types::Types;
+
+mod parts;
+mod shape;
+mod tidy;
+
+pub use parts::Part;
+pub use tidy::Element;
 
 /// Things refer to each other by their places in these lists.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -91,6 +101,13 @@ impl<'a> Shelf<'a> {
         place
     }
 
+    /// Extra data that is read from now on refers to these.
+    fn list_as(&self, part: Part) {
+        for (place, object) in self.objects.iter().enumerate() {
+            object.tree().list(object.place(), part, place);
+        }
+    }
+
     fn read<T>(
         &self,
         mut read: impl FnMut(&Object<'a>) -> Result<T, FileError>,
@@ -100,6 +117,31 @@ impl<'a> Shelf<'a> {
 }
 
 impl Scene {
+    /// Everything in a file, whichever version it is.
+    pub fn open(file: &File) -> Result<Self, FileError> {
+        let types = Types::standard();
+        let info = types.named("FileInfo").expect("a standard type");
+        let known = convert_sharing(&Tree::new(file), &types, info)?;
+        let tree = Tree::new(&known);
+        Self::read(&tree.root()?)
+    }
+
+    /// Everything where exporters put it. Sections without a format aren't packed.
+    pub fn to_file(
+        &self,
+        platform: Platform,
+        formats: &[(Compression, u32)],
+    ) -> Result<File, FileError> {
+        let built = self.build()?;
+        let tree = Tree::with_budget(&built, usize::MAX);
+        let mut layout = Layout::standard(&tree)?;
+        layout.platform = platform;
+        for (section, format) in layout.sections.iter_mut().zip(formats) {
+            *section = *format;
+        }
+        layout.apply(&built)
+    }
+
     /// From the root of a file, converted to `FileInfo`. What isn't in the root's lists, but is referred to, comes at
     /// the end of the lists here.
     pub fn read(root: &Object) -> Result<Self, FileError> {
@@ -112,6 +154,13 @@ impl Scene {
         let mut groups = Shelf::new(root, "TrackGroups")?;
 
         let models = Shelf::new(root, "Models")?;
+        textures.list_as(Part::Textures);
+        materials.list_as(Part::Materials);
+        skeletons.list_as(Part::Skeletons);
+        vertices.list_as(Part::Vertices);
+        topologies.list_as(Part::Topologies);
+        meshes.list_as(Part::Meshes);
+        models.list_as(Part::Models);
         let models = models.read(|model| {
             let mut bindings = Vec::new();
             for binding in model.list("MeshBindings")?.iter() {
@@ -133,13 +182,23 @@ impl Scene {
                 |object| materials.add(object),
             )
         })?;
-        let mut all_materials = Vec::new();
-        while let Some(material) = materials.objects.get(all_materials.len()).cloned() {
-            all_materials.push(Material::read(
-                &material,
-                |object| materials.add(object),
-                |object| textures.add(object),
-            )?);
+        let mut all_materials: Vec<Material>;
+        loop {
+            // What one refers to can turn up later.
+            let known = [materials.objects.len(), textures.objects.len()];
+            materials.list_as(Part::Materials);
+            textures.list_as(Part::Textures);
+            all_materials = Vec::new();
+            while let Some(material) = materials.objects.get(all_materials.len()).cloned() {
+                all_materials.push(Material::read(
+                    &material,
+                    |object| materials.add(object),
+                    |object| textures.add(object),
+                )?);
+            }
+            if known == [materials.objects.len(), textures.objects.len()] {
+                break;
+            }
         }
 
         let listed = groups.objects.len();
@@ -198,6 +257,19 @@ impl Scene {
         let meshes = room("Mesh", self.meshes.len());
         let models = room("Model", self.models.len());
         let animations = room("Animation", self.animations.len());
+        for (part, places) in [
+            (Part::Textures, &textures),
+            (Part::Materials, &materials),
+            (Part::Skeletons, &skeletons),
+            (Part::Vertices, &vertices),
+            (Part::Topologies, &topologies),
+            (Part::Meshes, &meshes),
+            (Part::Models, &models),
+        ] {
+            let places = places.iter().enumerate();
+            let places = places.map(|(i, &at)| ((part, i), at));
+            out.listed.extend(places);
+        }
 
         fill(
             out,

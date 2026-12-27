@@ -34,11 +34,23 @@ const CURVES: [&str; 19] = [
     "CurveDataD3I1K8uC8u",
 ];
 
+/// How deep to look for listed things in a type.
+const MOST_NESTING: usize = 6;
+
 /// The root of a file as one of the `standard` types, with everything it refers to.
 ///
 /// Members are found by name. Those that `target` doesn't have are left out, and new ones are empty.
 pub fn convert(tree: &Tree, standard: &Types, target: TypeId) -> Result<File, FileError> {
     convert_replacing(tree, standard, target, None)
+}
+
+/// Like `convert`, but what variants refer to is only there once if the root lists it too. The original makes copies.
+pub(crate) fn convert_sharing(
+    tree: &Tree,
+    standard: &Types,
+    target: TypeId,
+) -> Result<File, FileError> {
+    convert_all(tree, standard, target, None, true)
 }
 
 /// Says which type a variant's object should have instead of the one it has, if any.
@@ -51,11 +63,30 @@ pub fn convert_replacing(
     target: TypeId,
     replace: Option<Replace>,
 ) -> Result<File, FileError> {
+    convert_all(tree, standard, target, replace, false)
+}
+
+fn convert_all(
+    tree: &Tree,
+    standard: &Types,
+    target: TypeId,
+    replace: Option<Replace>,
+    share: bool,
+) -> Result<File, FileError> {
     let mut types = standard.clone();
     let mut known = HashMap::new();
     let source = types.import(tree, tree.file().root_type, &mut known)?;
     let mut job = Job::new(tree, &types, known);
     job.replace = replace;
+    if share {
+        let old = job.types.members(source).iter();
+        let lists = old.filter(|member| member.kind == Kind::References);
+        let pairs = lists.filter_map(|own| {
+            let mut new = job.types.members(target).iter();
+            own.of.zip(new.find(|new| alike(own, new))?.of)
+        });
+        job.newer = pairs.collect();
+    }
     let root = job.object(source, tree.file().root, target, Match::Names)?;
     while let Some(copy) = job.left.pop() {
         job.fill(copy)?;
@@ -192,6 +223,9 @@ struct Job<'a, 'b> {
     /// The type and object of each variant, by where it is.
     variants: HashMap<Place, (TypeId, Place)>,
     replace: Option<Replace<'b>>,
+    /// The types of what the root lists, and what they become in variants.
+    newer: Vec<(TypeId, TypeId)>,
+    renewed: HashMap<TypeId, TypeId>,
     handler: Option<Handler<'b>>,
 }
 
@@ -212,6 +246,8 @@ impl<'a> Job<'a, '_> {
             formats: Vec::new(),
             variants: HashMap::new(),
             replace: None,
+            newer: Vec::new(),
+            renewed: HashMap::new(),
             handler: None,
         }
     }
@@ -262,6 +298,40 @@ impl<'a> Job<'a, '_> {
             });
         }
         Ok(to)
+    }
+
+    /// The type with everything in it that the root lists in its new form.
+    fn newer_type(&mut self, of: TypeId, depth: usize) -> TypeId {
+        if self.newer.is_empty() || depth > MOST_NESTING {
+            return of;
+        }
+        if let Some(&known) = self.renewed.get(&of) {
+            return known;
+        }
+        // A type that refers to itself stays as it is in there.
+        self.renewed.insert(of, of);
+        let mut members = self.types.members(of).to_vec();
+        let mut changed = false;
+        for member in &mut members {
+            let Some(inner) = member.of else { continue };
+            let refers = matches!(member.kind, Kind::Reference | Kind::References);
+            // A file can have the same type more than once.
+            let mut listed = self.newer.iter();
+            let listed = listed.find(|(old, _)| self.types.same(*old, inner, true));
+            let new = match listed {
+                Some(&(_, new)) if refers => new,
+                Some(_) => inner,
+                None => self.newer_type(inner, depth + 1),
+            };
+            changed |= new != inner;
+            member.of = Some(new);
+        }
+        let new = match changed {
+            true => self.types.add(members),
+            false => of,
+        };
+        self.renewed.insert(of, new);
+        new
     }
 
     fn pointer(&self) -> usize {
@@ -450,7 +520,7 @@ impl<'a> Job<'a, '_> {
                         };
                         let new = match other {
                             Some(new) if !self.types.same(of, new, true) => new,
-                            _ => of,
+                            _ => self.newer_type(of, 0),
                         };
                         let at = self.out.of(&self.types, new);
                         self.out.point(to, at);

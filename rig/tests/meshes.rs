@@ -826,7 +826,7 @@ fn measures_tracks_like_the_original() {
                     left -= 1;
                     check.place = format!("{}, {}", path.display(), mesh.name);
                     let (binding, _) = MeshBinding::new(mesh, skeleton, skeleton);
-                    let own = animation.lod_errors(group, skeleton, mesh, &binding);
+                    let own = animation.lod_errors(group, skeleton, &[(mesh, binding.clone())]);
 
                     let model = there("Models", m);
                     let of = types.named("Model").unwrap();

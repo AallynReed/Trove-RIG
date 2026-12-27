@@ -7,13 +7,11 @@ use std::sync::Arc;
 use trove_rig::animation::{SORTED, Track, TrackGroup};
 use trove_rig::axes::Axes;
 use trove_rig::compression::Compression;
-use trove_rig::convert::convert;
 use trove_rig::mesh::Mesh;
 use trove_rig::scene::{Model, Tool};
 use trove_rig::skeleton::{Bone, NO_LOD, chain_up};
 use trove_rig::{
-    Animation, File, Layout, Limits, Moment, Platform, Scene, Skeleton, Transform, Tree, Types,
-    matrix, quaternion,
+    Animation, File, Limits, Moment, Platform, Scene, Skeleton, Transform, matrix, quaternion,
 };
 
 use crate::keys::{self, Channel, Keys};
@@ -31,7 +29,7 @@ pub struct Document {
     pub skeletons: Vec<Arc<Skeleton>>,
     pub animations: Vec<Arc<Animation>>,
     platform: Platform,
-    packing: Vec<Compression>,
+    formats: Vec<(Compression, u32)>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -110,7 +108,7 @@ impl Document {
         path: Option<PathBuf>,
         name: &str,
         platform: Platform,
-        packing: Vec<Compression>,
+        formats: Vec<(Compression, u32)>,
     ) -> Self {
         let skeletons = std::mem::take(&mut scene.skeletons);
         let animations = std::mem::take(&mut scene.animations);
@@ -121,7 +119,7 @@ impl Document {
             skeletons: skeletons.into_iter().map(Arc::new).collect(),
             animations: animations.into_iter().map(Arc::new).collect(),
             platform,
-            packing,
+            formats,
         }
     }
 
@@ -134,17 +132,13 @@ impl Document {
     pub fn from_bytes(data: &[u8], path: Option<PathBuf>, name: &str) -> Outcome<Self> {
         let text = |error: trove_rig::FileError| error.to_string();
         let file = File::read(data, Limits::default()).map_err(text)?;
-        let types = Types::standard();
-        let info = types.named("FileInfo").ok_or("no type for files")?;
-        let known = convert(&Tree::new(&file), &types, info).map_err(text)?;
-        let tree = Tree::new(&known);
-        let scene = Scene::read(&tree.root().map_err(text)?).map_err(text)?;
+        let scene = Scene::open(&file).map_err(text)?;
         if scene.skeletons.is_empty() && scene.animations.is_empty() {
             return Err("There is no skeleton and no animation in it".to_string());
         }
-        let packing = file.sections.iter().map(|section| section.compression);
-        let packing = packing.collect();
-        Ok(Self::with(scene, path, name, file.platform, packing))
+        let formats = file.sections.iter().map(|s| (s.compression, s.alignment));
+        let formats = formats.collect();
+        Ok(Self::with(scene, path, name, file.platform, formats))
     }
 
     pub fn to_bytes(&self) -> Outcome<Vec<u8>> {
@@ -152,17 +146,8 @@ impl Document {
         scene.skeletons = self.skeletons.iter().map(|own| (**own).clone()).collect();
         scene.animations = self.animations.iter().map(|own| (**own).clone()).collect();
         let text = |error: trove_rig::FileError| error.to_string();
-        let built = scene.build().map_err(text)?;
-        let mut layout = Layout::of(&built);
-        layout.keep = false;
-        layout.platform = self.platform;
-        for (section, packing) in layout.sections.iter_mut().zip(&self.packing) {
-            section.0 = *packing;
-        }
-        layout
-            .apply(&built)
-            .and_then(|file| file.write())
-            .map_err(text)
+        let file = scene.to_file(self.platform, &self.formats);
+        file.and_then(|file| file.write()).map_err(text)
     }
 
     pub fn models(&self) -> &[Model] {

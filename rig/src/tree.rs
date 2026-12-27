@@ -7,6 +7,7 @@ use std::rc::Rc;
 
 use crate::error::{FileError, damaged};
 use crate::file::{File, Place, swap};
+use crate::scene::Part;
 use crate::strings::Strings;
 use crate::transform::Transform;
 
@@ -21,6 +22,8 @@ pub struct Tree<'a> {
     types: RefCell<HashMap<Place, Rc<Type>>>,
     budget: Cell<usize>,
     strings: Option<&'a Strings>,
+    /// What a scene has already, and its place there.
+    listed: RefCell<HashMap<Place, (Part, usize)>>,
 }
 
 impl<'a> Tree<'a> {
@@ -45,6 +48,7 @@ impl<'a> Tree<'a> {
             types: RefCell::default(),
             budget: Cell::new(budget),
             strings: None,
+            listed: RefCell::default(),
         }
     }
 
@@ -64,6 +68,14 @@ impl<'a> Tree<'a> {
         let words = bytes.chunks(4).map(|word| u64::from(u32_at(word, 0)));
         // The original has the low word first in big endian files too.
         Ok(words.rev().fold(0, |number, word| number << 32 | word))
+    }
+
+    pub(crate) fn list(&self, at: Place, part: Part, place: usize) {
+        self.listed.borrow_mut().insert(at, (part, place));
+    }
+
+    pub(crate) fn listed(&self, at: Place) -> Option<(Part, usize)> {
+        self.listed.borrow().get(&at).copied()
     }
 
     pub(crate) fn has_strings(&self) -> bool {
@@ -672,6 +684,10 @@ impl<'a> List<'a> {
 
     pub fn is_empty(&self) -> bool {
         self.len == 0
+    }
+
+    pub(crate) fn place(&self) -> Place {
+        self.at
     }
 
     pub fn structure(&self) -> &Type {

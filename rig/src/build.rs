@@ -3,8 +3,10 @@
 use std::collections::HashMap;
 
 use crate::compression::Compression;
+use crate::extra::Link;
 use crate::file::{File, Place, Platform, Pointer, Section};
 use crate::rows::Rows;
+use crate::scene::Part;
 use crate::types::{Member, TypeId, Types};
 
 mod fill;
@@ -26,6 +28,8 @@ pub struct Builder {
     parts: [(Vec<u8>, Vec<Pointer>); 3],
     types: HashMap<TypeId, Place>,
     texts: HashMap<Vec<u8>, Place>,
+    /// Where the things of a scene are.
+    pub(crate) listed: HashMap<(Part, usize), Place>,
 }
 
 impl Builder {
@@ -148,6 +152,10 @@ impl Builder {
 
     /// Takes in another file for this kind of machine, and gives its root's type and the root.
     pub fn merge(&mut self, file: &File) -> (Place, Place) {
+        self.merge_linked(file, &[])
+    }
+
+    pub(crate) fn merge_linked(&mut self, file: &File, links: &[Link]) -> (Place, Place) {
         assert_eq!(file.platform, Platform::new(POINTER, false));
         let starts: Vec<_> = file
             .sections
@@ -159,6 +167,11 @@ impl Builder {
             self.put(start, &section.data);
             for pointer in &section.pointers {
                 self.point(after(start, pointer.from as usize), moved(pointer.to));
+            }
+        }
+        for link in links {
+            if let Some(&to) = self.listed.get(&(link.part, link.place)) {
+                self.point(moved(link.from), to);
             }
         }
         (moved(file.root_type), moved(file.root))

@@ -2,10 +2,12 @@
 
 use std::collections::BTreeMap;
 
+use crate::animation::Animation;
+use crate::checksum::crc32;
 use crate::error::FileError;
 use crate::extra::Extra;
 
-mod file;
+pub(crate) mod file;
 mod parts;
 pub mod play;
 mod value;
@@ -59,6 +61,23 @@ pub struct Source {
     pub count: i32,
     /// Of the names of its animations.
     pub checksum: u32,
+}
+
+impl Source {
+    /// Whether these are the animations that the graph was made with, as far as it knows.
+    pub fn fits(&self, animations: &[Animation]) -> bool {
+        let count = self.count == 0 || self.count as usize == animations.len();
+        count && (self.checksum == 0 || self.checksum == checksum_of(animations))
+    }
+}
+
+/// Changes with the names and the order of the animations.
+pub fn checksum_of(animations: &[Animation]) -> u32 {
+    let each = animations.iter().enumerate().flat_map(|(i, animation)| {
+        let number = (i as u32).to_le_bytes();
+        number.into_iter().chain(animation.name.bytes())
+    });
+    crc32(&each.collect::<Vec<u8>>())
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]

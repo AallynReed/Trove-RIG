@@ -37,18 +37,29 @@ impl Strings {
 
     /// All texts in these files, sorted like the original does it.
     pub fn gather<'a>(files: impl IntoIterator<Item = &'a File>) -> Result<Self, FileError> {
-        let mut all = BTreeSet::from([Vec::new()]);
+        let mut all = Vec::new();
         for file in files {
             let tree = Tree::with_budget(file, usize::MAX);
             let (_, texts) = Layout::of(file).lay(&tree, file.root_type, file.root, None)?;
-            // It compares bytes with a sign.
-            let sorted = |text: Vec<u8>| text.into_iter().map(|b| b as i8).collect();
-            all.extend(texts.into_iter().map(sorted));
+            all.extend(texts);
         }
+        Ok(Self::sorted(all))
+    }
+
+    /// With the texts of both. Files that belong to one of them don't belong to this.
+    pub fn with(self, other: &Self) -> Self {
+        Self::sorted(self.texts.into_iter().chain(other.texts.iter().cloned()))
+    }
+
+    fn sorted(texts: impl IntoIterator<Item = Vec<u8>>) -> Self {
+        let mut all = BTreeSet::from([Vec::new()]);
+        // It compares bytes with a sign.
+        let signed = |text: Vec<u8>| text.into_iter().map(|b| b as i8).collect();
+        all.extend(texts.into_iter().map(signed));
         let texts = all.into_iter();
         let texts = texts.map(|text: Vec<i8>| text.into_iter().map(|b| b as u8).collect());
         // The first stands for no text at all.
-        Ok(Self::new([Vec::new()].into_iter().chain(texts).collect()))
+        Self::new([Vec::new()].into_iter().chain(texts).collect())
     }
 
     /// The database as a file.

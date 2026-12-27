@@ -195,8 +195,8 @@ impl<'a> Fill<'a> {
 
     pub fn extra(&mut self, name: &str, extra: &Option<Extra>) -> &mut Self {
         let (_, at) = self.find(name, &[Kind::Variant]);
-        if let Some(Extra(file)) = extra {
-            let (of, object) = self.out.merge(file);
+        if let Some(Extra { file, links }) = extra {
+            let (of, object) = self.out.merge_linked(file, links);
             self.out.point(at, of);
             self.out.point(after(at, POINTER), object);
         }

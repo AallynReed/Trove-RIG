@@ -145,6 +145,39 @@ impl Texture {
         Ok(texture)
     }
 
+    /// Adds smaller and smaller sizes, until one side is a single pixel. The pixels are unpacked for that.
+    /// Textures that have more than one size or image already stay as they are.
+    pub fn add_levels(&mut self) -> Result<(), FileError> {
+        let [levels] = self.images.as_slice() else {
+            return Ok(());
+        };
+        let [width, height] = self.size(0);
+        let count = width.min(height).ilog2() as usize;
+        if levels.len() != 1 || count < 2 {
+            return Ok(());
+        }
+        let alpha = i32::from(self.layout.has_alpha()) * 8;
+        let packing = Packing::Raw {
+            layout: PixelLayout::rgba([8, 8, 8, alpha]),
+            align: 4,
+        };
+        let picture = self.picture(0, 0)?;
+        let new = Self::pack(
+            [width, height],
+            &[picture],
+            count,
+            Filter::default(),
+            packing,
+        )?;
+        *self = Self {
+            file_name: std::mem::take(&mut self.file_name),
+            kind: self.kind,
+            extra: self.extra.take(),
+            ..new
+        };
+        Ok(())
+    }
+
     /// How large a level is. Each is half of the one before.
     pub fn size(&self, level: usize) -> [usize; 2] {
         [self.width, self.height].map(|side| {
