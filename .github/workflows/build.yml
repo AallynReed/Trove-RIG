@@ -40,6 +40,7 @@ jobs:
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
       - name: Format
+        if: runner.os == 'Windows'
         run: cargo fmt --all --check
 
   # Built on the oldest Ubuntu that is supported, so the packages run on everything newer.
