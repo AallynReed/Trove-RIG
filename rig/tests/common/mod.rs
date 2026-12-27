@@ -61,3 +61,22 @@ pub fn random(mut state: u32) -> impl FnMut() -> f32 {
         (state >> 8) as f32 / (1 << 24) as f32
     }
 }
+
+/// Runs, repeats and noise in turn.
+pub fn some_data(random: &mut impl FnMut() -> f32, size: usize) -> Vec<u8> {
+    let mut data: Vec<u8> = Vec::new();
+    while data.len() < size {
+        let count = 1 + (random() * 40.0).exp2().min(700.0) as usize;
+        let few = random() < 0.5;
+        match (random() * 4.0) as usize {
+            0 => data.extend(vec![(random() * 256.0) as u8; count]),
+            1 if !data.is_empty() => {
+                let from = data.len() - 1 - (random() * data.len() as f32) as usize;
+                (from..from + count).for_each(|i| data.push(data[i]));
+            }
+            _ => data.extend((0..count).map(|_| (random() * if few { 5.0 } else { 256.0 }) as u8)),
+        }
+    }
+    data.truncate(size);
+    data
+}

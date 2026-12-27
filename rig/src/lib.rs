@@ -1,4 +1,4 @@
-//! Reads Granny 3D files, format revisions 6 and 7, and converts what is in them.
+//! Reads, converts, changes, plays and writes what is in Granny 3D files.
 
 pub mod animation;
 pub mod axes;
@@ -9,6 +9,7 @@ pub mod control;
 pub mod convert;
 pub mod curve;
 pub mod file;
+pub mod layout;
 pub mod mask;
 pub mod matrix;
 pub mod mirror;
@@ -25,12 +26,14 @@ pub mod types;
 pub mod world;
 
 mod error;
+mod write;
 
 pub use animation::Animation;
 pub use control::Control;
 pub use curve::{Curve, Moment};
 pub use error::FileError;
 pub use file::{File, Limits, Place, Platform};
+pub use layout::Layout;
 pub use mask::Mask;
 pub use player::{Layer, Player};
 pub use pose::Pose;

@@ -68,6 +68,10 @@ impl<'a> Tree<'a> {
         })
     }
 
+    pub(crate) fn has_strings(&self) -> bool {
+        self.strings.is_some()
+    }
+
     pub fn file(&self) -> &'a File {
         self.file
     }
@@ -545,6 +549,16 @@ impl<'a> Object<'a> {
         }
     }
 
+    pub fn integers<const N: usize>(&self, name: &str) -> Result<[i32; N], FileError> {
+        match self.field(name, &[Kind::I32, Kind::U32])? {
+            Some((field, bytes)) if field.width == N => {
+                Ok(array::from_fn(|i| u32_at(bytes, i * 4) as i32))
+            }
+            Some((field, _)) => damaged(format!("{name} has {} numbers", field.width)),
+            None => Ok([0; N]),
+        }
+    }
+
     pub fn transform(&self, name: &str) -> Result<Transform, FileError> {
         match self.field(name, &[Kind::Transform])? {
             Some((_, bytes)) => Ok(Transform {
@@ -576,6 +590,20 @@ impl<'a> Object<'a> {
         };
         let of = tree.structure(of)?;
         Ok(Some(Self { tree, of, at }))
+    }
+
+    /// The places of a variant's type and object.
+    pub(crate) fn variant(&self, name: &str) -> Result<Option<(Place, Place)>, FileError> {
+        let Some((field, _)) = self.field(name, &[Kind::Variant])? else {
+            return Ok(None);
+        };
+        let start = self.inside(field)?;
+        let object = moved(start, self.tree.file.platform.pointer_size)?;
+        Ok(self.tree.target(start).zip(self.tree.target(object)))
+    }
+
+    pub(crate) fn tree(&self) -> &'a Tree<'a> {
+        self.tree
     }
 
     pub fn list(&self, name: &str) -> Result<List<'a>, FileError> {

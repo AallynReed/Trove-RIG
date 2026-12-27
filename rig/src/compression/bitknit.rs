@@ -2,11 +2,17 @@
 
 use std::array;
 
+use super::parse::{Finder, Prices, Step, length, parse};
+
 const MAGIC: u32 = 0x75b1;
 const BLOCK: usize = 0x10000;
 const LONGEST_MATCH: usize = 8223;
 /// Coder states stay at or above this, and every block ends with both exactly on it.
 const FLOOR: u32 = 0x10000;
+/// How far back a copy may start.
+const FARTHEST: usize = (1 << 27) - 64;
+/// How many bytes are looked at before the statistics count again.
+const CHUNK: usize = 0x2000;
 /// The widths of a model's symbols add up to this.
 const SCALE: u32 = 0x8000;
 
@@ -22,6 +28,40 @@ pub fn decompress_parts(mut data: &[u8], size: usize, stops: [usize; 2]) -> Opti
         let (part, rest) = stream(data, stop.checked_sub(out.len())?)?;
         out.extend(part);
         data = rest;
+    }
+    Some(out)
+}
+
+/// Packs kind 4.
+pub fn compress(data: &[u8]) -> Vec<u8> {
+    let mut out = MAGIC.to_le_bytes()[..2].to_vec();
+    let mut finder = Finder::new(0, data.len(), FARTHEST, LONGEST_MATCH);
+    let mut state = State::new();
+    let mut at = 0;
+    while at < data.len() {
+        let end = data.len().min(at + BLOCK);
+        let before = state.clone();
+        let packed = state.pack(&mut finder, data, at, end);
+        if packed.len() < end - at + 2 {
+            out.extend(packed);
+        } else {
+            state = before;
+            out.extend([0; 2]);
+            out.extend(&data[at..end]);
+            out.resize(out.len().next_multiple_of(2), 0);
+        }
+        at = end;
+    }
+    out
+}
+
+/// Packs kind 3.
+pub fn compress_parts(data: &[u8], stops: [usize; 2]) -> Option<Vec<u8>> {
+    let mut out = Vec::new();
+    let mut at = 0;
+    for stop in [stops[0], stops[1], data.len()] {
+        out.extend(compress(data.get(at..stop)?));
+        at = stop;
     }
     Some(out)
 }
@@ -124,7 +164,66 @@ impl Coder<'_> {
     }
 }
 
+/// What a block writes, in the order it is read.
+#[derive(Clone, Copy)]
+enum Put {
+    /// Where a symbol starts and ends on the scale.
+    Symbol(u32, u32),
+    /// The value and how many bits it has, up to 15.
+    Bits(u32, u32),
+    Word(u16),
+}
+
+/// The words of a block. Everything goes in backwards, because the coder states unwind.
+fn unwind(puts: &[Put]) -> Vec<u8> {
+    let mut words = Vec::new();
+    let (mut next, mut other) = (FLOOR, FLOOR);
+    for &put in puts.iter().rev() {
+        let mut settle = |state: u32, bits: u32, width: u32| {
+            if u64::from(state) >= u64::from(width) << bits {
+                words.push(state as u16);
+                state >> 16
+            } else {
+                state
+            }
+        };
+        let state = match put {
+            Put::Word(word) => {
+                words.push(word);
+                continue;
+            }
+            Put::Symbol(start, end) => {
+                let width = end - start;
+                let state = settle(other, 17, width);
+                state / width * SCALE + state % width + start
+            }
+            Put::Bits(value, count) => settle(other, 32 - count, 1) << count | value,
+        };
+        (next, other) = (state, next);
+    }
+
+    let extra = other.ilog2() - 16;
+    words.push(other as u16);
+    if u64::from(next) >= 1 << (32 - extra) {
+        words.push(next as u16);
+        next >>= 16;
+    }
+    let mut both = next << extra | (other >> 16) & ((1 << extra) - 1);
+    if both >= 1 << 28 {
+        words.push(both as u16);
+        both >>= 16;
+    }
+    let head = both << 4 | extra;
+    words.extend([head as u16, (head >> 16) as u16]);
+    words
+        .iter()
+        .rev()
+        .flat_map(|word| word.to_le_bytes())
+        .collect()
+}
+
 /// `N - 1` symbols, each as wide as it is likely, which adapt every 1024 uses.
+#[derive(Clone)]
 struct Model<const N: usize, const SLOTS: usize> {
     starts: [u16; N],
     counts: [u16; N],
@@ -171,6 +270,18 @@ impl<const N: usize, const SLOTS: usize> Model<N, SLOTS> {
         }
     }
 
+    fn put(&mut self, puts: &mut Vec<Put>, symbol: usize) {
+        let ends = [self.starts[symbol], self.starts[symbol + 1]];
+        puts.push(Put::Symbol(ends[0].into(), ends[1].into()));
+        self.count(symbol);
+    }
+
+    /// About how many bits a symbol takes.
+    fn price(&self, symbol: usize) -> f32 {
+        let width = self.starts[symbol + 1] - self.starts[symbol];
+        (SCALE as f32 / f32::from(width)).log2()
+    }
+
     #[inline]
     fn count(&mut self, symbol: usize) {
         self.counts[symbol] += 31;
@@ -195,12 +306,36 @@ impl<const N: usize, const SLOTS: usize> Model<N, SLOTS> {
     }
 }
 
+#[derive(Clone)]
 struct State {
     commands: [Model<301, 512>; 4],
     distances: [Model<41, 64>; 4],
     distance_bits: Model<22, 64>,
+    copies: Copies,
+}
+
+/// What copies leave behind for the next steps.
+#[derive(Clone, Copy)]
+struct Copies {
     recent: [usize; 8],
     last: usize,
+}
+
+impl Copies {
+    /// Uses one of the last distances again.
+    fn again(&mut self, place: usize) -> usize {
+        self.recent[..=place].rotate_right(1);
+        self.recent[0]
+    }
+
+    fn add(&mut self, distance: usize) {
+        self.recent[7] = self.recent[6];
+        self.recent[6] = distance;
+    }
+
+    fn place(&self, distance: usize) -> Option<usize> {
+        self.recent.iter().position(|&recent| recent == distance)
+    }
 }
 
 impl State {
@@ -213,8 +348,10 @@ impl State {
             commands: array::from_fn(|_| Model::new(command)),
             distances: array::from_fn(|_| Model::even()),
             distance_bits: Model::even(),
-            recent: [1; 8],
-            last: 1,
+            copies: Copies {
+                recent: [1; 8],
+                last: 1,
+            },
         }
     }
 
@@ -232,7 +369,7 @@ impl State {
             let lane = out.len() % 4;
             let command = coder.symbol(&mut self.commands[lane])?;
             if let Ok(difference) = u8::try_from(command) {
-                out.push(out[out.len() - self.last].wrapping_add(difference));
+                out.push(out[out.len() - self.copies.last].wrapping_add(difference));
                 continue;
             }
             let length = if command < 288 {
@@ -247,7 +384,7 @@ impl State {
                 return None;
             }
             repeat(out, distance, length);
-            self.last = distance;
+            self.copies.last = distance;
         }
         Some(())
     }
@@ -255,8 +392,7 @@ impl State {
     fn distance(&mut self, coder: &mut Coder, lane: usize) -> Option<usize> {
         let symbol = coder.symbol(&mut self.distances[lane])?;
         if symbol < 8 {
-            self.recent[..=symbol].rotate_right(1);
-            return Some(self.recent[0]);
+            return Some(self.copies.again(symbol));
         }
         let bits = coder.symbol(&mut self.distance_bits)? as u32;
         let low = if bits < 16 {
@@ -265,9 +401,132 @@ impl State {
             coder.bits(bits - 16)? << 16 | coder.word()?
         };
         let distance = (((1 << bits) + low as usize) << 5) + symbol - 39;
-        self.recent[7] = self.recent[6];
-        self.recent[6] = distance;
+        self.copies.add(distance);
         Some(distance)
+    }
+
+    /// One block.
+    fn pack(&mut self, finder: &mut Finder, data: &[u8], mut at: usize, end: usize) -> Vec<u8> {
+        let mut puts = Vec::new();
+        if at == 0 {
+            puts.push(Put::Bits(data[0].into(), 8));
+            finder.add(data, 0);
+            at = 1;
+        }
+        while at < end {
+            let stop = end.min(at + CHUNK);
+            for step in parse(self, finder, data, at, stop, self.copies) {
+                let next = at + length(step);
+                // The original wants room for eight bytes at a time.
+                let room = (data.len() - at) & !7;
+                match step {
+                    Step::Copy { distance, length } if length > room => {
+                        if room > 0 {
+                            let length = room;
+                            self.put(&mut puts, data, at, Step::Copy { distance, length });
+                        }
+                        (at + room..next).for_each(|at| {
+                            self.put(&mut puts, data, at, Step::Literal);
+                        });
+                    }
+                    _ => self.put(&mut puts, data, at, step),
+                }
+                at = next;
+            }
+        }
+        unwind(&puts)
+    }
+
+    fn put(&mut self, puts: &mut Vec<Put>, data: &[u8], at: usize, step: Step) {
+        let lane = at % 4;
+        let (distance, length) = match step {
+            Step::Literal => {
+                let difference = data[at].wrapping_sub(data[at - self.copies.last]);
+                self.commands[lane].put(puts, difference.into());
+                return;
+            }
+            Step::Copy { distance, length } => (distance, length),
+        };
+        let (command, count, extra) = split_length(length);
+        self.commands[lane].put(puts, command);
+        if count > 0 {
+            puts.push(Put::Bits(extra, count));
+        }
+        if let Some(place) = self.copies.place(distance) {
+            self.distances[lane].put(puts, place);
+            self.copies.again(place);
+        } else {
+            let (symbol, bits, low) = split_distance(distance);
+            self.distances[lane].put(puts, symbol);
+            self.distance_bits.put(puts, bits as usize);
+            if bits < 16 {
+                puts.push(Put::Bits(low, bits));
+            } else {
+                puts.extend([Put::Bits(low >> 16, bits - 16), Put::Word(low as u16)]);
+            }
+            self.copies.add(distance);
+        }
+        self.copies.last = distance;
+    }
+}
+
+/// The command for a length, and how many bits of what come with it.
+fn split_length(length: usize) -> (usize, u32, u32) {
+    if length < 34 {
+        return (length + 254, 0, 0);
+    }
+    let bits = (length - 32).ilog2();
+    let extra = length - 32 - (1 << bits);
+    (287 + bits as usize, bits, extra as u32)
+}
+
+/// The symbol for a distance, and how many bits of what come with it.
+fn split_distance(distance: usize) -> (usize, u32, u32) {
+    let (high, low) = ((distance + 31) >> 5, (distance + 31) & 31);
+    let bits = high.ilog2();
+    (low + 8, bits, high as u32 - (1 << bits))
+}
+
+impl Prices for State {
+    type State = Copies;
+
+    fn literal(&self, data: &[u8], at: usize, state: &Copies) -> f32 {
+        let difference = data[at].wrapping_sub(data[at - state.last]);
+        self.commands[at % 4].price(difference.into())
+    }
+
+    fn distance(&self, at: usize, state: &Copies, distance: usize) -> f32 {
+        let model = &self.distances[at % 4];
+        if let Some(place) = state.place(distance) {
+            return model.price(place);
+        }
+        let (symbol, bits, _) = split_distance(distance);
+        model.price(symbol) + self.distance_bits.price(bits as usize) + bits as f32
+    }
+
+    fn length(&self, at: usize, _: &Copies, length: usize) -> f32 {
+        let (command, bits, _) = split_length(length);
+        self.commands[at % 4].price(command) + bits as f32
+    }
+
+    fn after(&self, state: &Copies, step: Step) -> Copies {
+        let mut state = *state;
+        if let Step::Copy { distance, .. } = step {
+            match state.place(distance) {
+                Some(place) => _ = state.again(place),
+                None => state.add(distance),
+            }
+            state.last = distance;
+        }
+        state
+    }
+
+    fn cheap<'a>(&self, state: &'a Copies) -> &'a [usize] {
+        &state.recent
+    }
+
+    fn usable(&self, length: usize) -> usize {
+        length
     }
 }
 

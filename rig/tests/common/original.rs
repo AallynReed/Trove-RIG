@@ -19,6 +19,13 @@ const CONVERT: usize = 0x2dba0;
 
 pub struct Original(*mut c_void);
 
+/// Numbers in the header of a file.
+pub struct Tags {
+    pub own: u32,
+    pub extra: [u32; 4],
+    pub strings: u32,
+}
+
 /// Type and object, as the original lays them out in memory.
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
@@ -127,14 +134,54 @@ impl Original {
             ptr::null()
         };
         let good = unsafe { function(reader, writer, magic.as_ptr(), false, 4, 32, kinds) };
+        let converted = self.written(writer);
+        good.then_some(converted)?
+    }
+
+    /// What the original put into a writer in memory.
+    fn written(&self, writer: Address) -> Option<Vec<u8>> {
         let (mut buffer, mut size) = (ptr::null::<u8>(), 0i32);
         let stolen = call!(self, "GrannyStealMemoryWriterBuffer", (writer => Address, &mut buffer => *mut Address, &mut size => *mut i32) -> bool);
-        let converted = (good && stolen)
-            .then(|| unsafe { std::slice::from_raw_parts(buffer, size as usize) }.to_vec());
-        if stolen {
-            call!(self, "GrannyFreeMemoryWriterBuffer", (buffer => Address) -> ());
+        if !stolen {
+            return None;
         }
-        converted
+        let data = unsafe { std::slice::from_raw_parts(buffer, size as usize) }.to_vec();
+        call!(self, "GrannyFreeMemoryWriterBuffer", (buffer => Address) -> ());
+        Some(data)
+    }
+
+    /// Writes a file anew. Each section has a compression and an alignment.
+    pub fn write_again(
+        &self,
+        loaded: &Loaded,
+        tags: &Tags,
+        sections: &[(u32, u32)],
+        keep: bool,
+        alignment: usize,
+    ) -> Option<Vec<u8>> {
+        let mut magic = [0u32; 8];
+        call!(self, "GrannyGetMagicValueForPlatform", (64 => i32, true => bool, magic.as_mut_ptr() => *mut u32) -> bool);
+        let Variant { of, object } = loaded.root();
+        let tree = call!(self, "GrannyBeginFileDataTreeWriting", (of => Address, object => Address, 0 => i32, 0 => i32) -> Address);
+        if keep {
+            call!(self, "GrannyPreserveObjectFileSections", (tree => Address, loaded.file => Address) -> ());
+        }
+        let builder = call!(self, "GrannyBeginFileInMemory", (sections.len() as i32 => i32, tags.own => u32, magic.as_ptr() => *const u32, 4096 => i32) -> Address);
+        for (i, &(compression, alignment)) in sections.iter().enumerate() {
+            call!(self, "GrannySetFileSectionFormat", (builder => Address, i as i32 => i32, compression => u32, alignment as i32 => i32) -> ());
+        }
+        call!(self, "GrannySetFileDiskAlignment", (builder => Address, alignment as i32 => i32) -> ());
+        for (i, &tag) in tags.extra.iter().enumerate() {
+            call!(self, "GrannySetFileExtraTag", (builder => Address, i as i32 => i32, tag => u32) -> ());
+        }
+        call!(self, "GrannySetFileStringDatabaseCRC", (builder => Address, tags.strings => u32) -> ());
+        let filled = call!(self, "GrannyWriteDataTreeToFileBuilder", (tree => Address, builder => Address) -> bool);
+        call!(self, "GrannyEndFileDataTreeWriting", (tree => Address) -> ());
+        let writer = call!(self, "GrannyCreateMemoryFileWriter", (1 << 20 => i32) -> Address);
+        let good =
+            call!(self, "GrannyEndFileToWriter", (builder => Address, writer => Address) -> bool);
+        let data = self.written(writer);
+        (filled && good).then_some(data)?
     }
 }
 

@@ -1,3 +1,5 @@
+mod common;
+
 use trove_rig::compression::oodle1;
 
 fn decompress(data: &[u8], size: usize, stops: [usize; 2]) -> Option<Vec<u8>> {
@@ -83,6 +85,22 @@ fn refuses_damaged_data() {
         data[bit / 8] ^= 1 << (bit % 8);
         if let Some(data) = decompress(&data, SIZE, STOPS) {
             assert_eq!(data.len(), SIZE);
+        }
+    }
+}
+
+#[test]
+fn packs_what_it_unpacks() {
+    let mut random = common::random(3);
+    for round in 0..300 {
+        let size = (random() * [4.0, 300.0, 30_000.0][round % 3]) as usize;
+        let data = common::some_data(&mut random, size);
+        let first = (random() * (size + 1) as f32) as usize;
+        let second = first + (random() * (size - first + 1) as f32) as usize;
+        for big_endian in [false, true] {
+            let packed = oodle1::compress(&data, [first, second], big_endian).unwrap();
+            let back = oodle1::decompress(&packed, size, [first, second], big_endian).unwrap();
+            assert!(back == data, "{size} bytes with stops {first} and {second}");
         }
     }
 }

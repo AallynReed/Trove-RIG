@@ -22,6 +22,14 @@ pub fn copied(symbol: usize) -> usize {
     }
 }
 
+/// The symbol for the longest copy that isn't longer than this.
+pub fn symbol_for(length: usize) -> usize {
+    match LONG_LENGTHS.iter().rposition(|&long| long <= length) {
+        Some(place) => 61 + place,
+        None => length.min(61) - 1,
+    }
+}
+
 /// How many different lengths each of the 65 length models gets to see.
 pub fn length_counts(word: u32) -> [usize; LENGTHS] {
     let counts = word.to_be_bytes();

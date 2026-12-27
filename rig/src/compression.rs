@@ -4,6 +4,7 @@ pub mod bitknit;
 mod lz;
 pub mod oodle0;
 pub mod oodle1;
+mod parse;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Compression {
@@ -33,6 +34,18 @@ impl Compression {
     /// Whether the section's lists of pointers are packed too.
     pub fn packs_fixups(self) -> bool {
         self == Self::BitKnit2
+    }
+
+    /// Packs all of `data` the way `unpack` takes it, or gives `None` if there is no way to write this kind.
+    pub fn pack(self, data: &[u8], stops: [usize; 2], big_endian: bool) -> Option<Vec<u8>> {
+        match self {
+            Self::None => Some(data.to_vec()),
+            _ if data.is_empty() => Some(Vec::new()),
+            Self::Oodle1 => oodle1::compress(data, stops, big_endian),
+            Self::Oodle0 => None,
+            Self::BitKnit => bitknit::compress_parts(data, stops),
+            Self::BitKnit2 => Some(bitknit::compress(data)),
+        }
     }
 
     /// Unpacks `size` bytes, or gives `None` for damaged data. `stops` are the offsets where 16-bit and 8-bit

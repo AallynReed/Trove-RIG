@@ -5,9 +5,9 @@ use std::array;
 use crate::compression::Compression;
 use crate::error::{FileError, damaged};
 
-const MAGIC: usize = 32;
+pub(crate) const MAGIC: usize = 32;
 /// Where the section table starts in the newest format, counted from the magic's end.
-const TABLE: usize = 72;
+pub(crate) const TABLE: usize = 72;
 pub(crate) const SECTION: usize = 44;
 const MAX_SECTIONS: usize = 32;
 
@@ -44,6 +44,11 @@ impl Platform {
             pointer_size,
             big_endian,
         }
+    }
+
+    pub(crate) fn magic(self) -> [u32; 4] {
+        let known = PLATFORMS.iter().find(|(_, platform)| *platform == self);
+        known.expect("pointers of 4 or 8 bytes").0
     }
 
     fn from_magic(magic: &[u8; 16]) -> Option<Self> {
@@ -220,7 +225,7 @@ impl File {
         Ok(file)
     }
 
-    fn check(&self) -> Result<(), FileError> {
+    pub(crate) fn check(&self) -> Result<(), FileError> {
         for (i, section) in self.sections.iter().enumerate() {
             let len = section.data.len();
             for pointer in &section.pointers {
@@ -351,7 +356,7 @@ impl Reader<'_> {
     }
 }
 
-fn swap_section(data: &mut [u8], stops: [usize; 2]) -> Result<(), FileError> {
+pub(crate) fn swap_section(data: &mut [u8], stops: [usize; 2]) -> Result<(), FileError> {
     let Some(numbers) = data.get_mut(..stops[1]) else {
         return damaged("a section is shorter than its parts");
     };

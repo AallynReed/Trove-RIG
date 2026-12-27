@@ -1,4 +1,6 @@
-use trove_rig::compression::bitknit::{decompress, decompress_parts};
+mod common;
+
+use trove_rig::compression::bitknit::{self, decompress, decompress_parts};
 
 const TEXT: &[u8] = b"tick tock tick tock, tick tick tock tick tock tick tock tick tock tick tock";
 const PACKED_TEXT: [u8; 36] = [
@@ -63,4 +65,23 @@ fn unpacks_parts_one_after_another() {
     assert_eq!(unpacked, [TEXT, b"Troves"].concat());
     assert_eq!(decompress_parts(&packed, size, [first, first - 1]), None);
     assert_eq!(decompress_parts(&packed, size, [first, size + 1]), None);
+}
+
+#[test]
+fn packs_what_it_unpacks() {
+    let mut random = common::random(3);
+    for round in 0..300 {
+        let size = (random() * [4.0, 300.0, 200_000.0][round % 3]) as usize;
+        let data = common::some_data(&mut random, size);
+        let back = bitknit::decompress(&bitknit::compress(&data), size).unwrap();
+        assert!(back == data, "{size} bytes");
+        let first = (random() * (size + 1) as f32) as usize;
+        let stops = [
+            first,
+            first + (random() * (size - first + 1) as f32) as usize,
+        ];
+        let packed = bitknit::compress_parts(&data, stops).unwrap();
+        let back = bitknit::decompress_parts(&packed, size, stops).unwrap();
+        assert!(back == data, "{size} bytes with stops {stops:?}");
+    }
 }
