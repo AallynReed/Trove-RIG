@@ -11,6 +11,8 @@ license: AGPL-3.0-or-later
 contents:
   - src: target/release/trove-rig
     dst: /usr/bin/trove-rig
+  - src: target/release/trove-rig-cli
+    dst: /usr/bin/trove-rig-cli
   - src: packaging/linux/trove-rig.desktop
     dst: /usr/share/applications/trove-rig.desktop
   - src: editor/icons/icon.png

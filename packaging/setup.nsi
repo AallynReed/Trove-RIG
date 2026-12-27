@@ -1,4 +1,4 @@
-; makensis /DVERSION=x.y.z /DAPP=<trove-rig.exe> /DNOTICES=<file> /DOUT=<setup.exe> packaging\setup.nsi
+; makensis /DVERSION=x.y.z /DAPP=<trove-rig.exe> /DCLI=<trove-rig-cli.exe> /DNOTICES=<file> /DOUT=<setup.exe> packaging\setup.nsi
 
 Unicode true
 ManifestDPIAware true
@@ -36,6 +36,7 @@ Section "Trove-RIG"
   SetOutPath "$INSTDIR"
   ClearErrors
   File "/oname=trove-rig.exe" "${APP}"
+  File "/oname=trove-rig-cli.exe" "${CLI}"
   ${If} ${Errors}
     MessageBox MB_ICONSTOP "Close Trove-RIG and run this setup again." /SD IDOK
     Abort
@@ -72,6 +73,7 @@ SectionEnd
 Section "Uninstall"
   ClearErrors
   Delete "$INSTDIR\trove-rig.exe"
+  Delete "$INSTDIR\trove-rig-cli.exe"
   ${If} ${Errors}
     MessageBox MB_ICONSTOP "Close Trove-RIG and try again." /SD IDOK
     Abort

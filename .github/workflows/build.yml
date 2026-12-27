@@ -60,7 +60,7 @@ jobs:
 
       - name: Compile app
         run: |
-          cargo build --release --locked -p trove-rig-editor
+          cargo build --release --locked -p trove-rig-editor -p trove-rig-cli
           python3 packaging/notices.py x86_64-unknown-linux-gnu THIRD_PARTY_NOTICES.txt
 
       - name: Build packages
@@ -81,6 +81,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends xvfb xauth imagemagick mesa-vulkan-drivers fonts-dejavu-core ./dist/*.deb
+          trove-rig-cli version
           xvfb-run -a -s '-screen 0 1280x800x24' bash -c '
             trove-rig & app=$!
             sleep 15
@@ -130,7 +131,7 @@ jobs:
         env:
           RUSTFLAGS: -C target-feature=+crt-static
         run: |
-          cargo build --release --locked -p trove-rig-editor
+          cargo build --release --locked -p trove-rig-editor -p trove-rig-cli
           if ($LASTEXITCODE) { throw 'cargo failed' }
           python packaging/notices.py x86_64-pc-windows-msvc THIRD_PARTY_NOTICES.txt
           if ($LASTEXITCODE) { throw 'notices failed' }
@@ -141,7 +142,7 @@ jobs:
             Where-Object name -eq 'trove-rig-editor' | Select-Object -ExpandProperty version
           New-Item -ItemType Directory -Force dist | Out-Null
           $setup = "$PWD\dist\Trove-RIG_${version}_x64-setup.exe"
-          & $env:MAKENSIS -V2 "/DVERSION=$version" "/DAPP=$PWD\target\release\trove-rig.exe" "/DNOTICES=$PWD\THIRD_PARTY_NOTICES.txt" "/DOUT=$setup" packaging\setup.nsi
+          & $env:MAKENSIS -V2 "/DVERSION=$version" "/DAPP=$PWD\target\release\trove-rig.exe" "/DCLI=$PWD\target\release\trove-rig-cli.exe" "/DNOTICES=$PWD\THIRD_PARTY_NOTICES.txt" "/DOUT=$setup" packaging\setup.nsi
           if ($LASTEXITCODE) { throw 'makensis failed' }
           "SETUP=$setup" >> $env:GITHUB_ENV
 
@@ -150,13 +151,15 @@ jobs:
           $folder = "$env:LOCALAPPDATA\Programs\Trove-RIG"
           Start-Process $env:SETUP /S -Wait
           if (-not (Test-Path "$folder\trove-rig.exe")) { throw 'not installed' }
+          & "$folder\trove-rig-cli.exe" version
+          if ($LASTEXITCODE) { throw 'the command line tool failed' }
           $app = Start-Process "$folder\trove-rig.exe" -PassThru
           Start-Sleep 10
           if ($app.HasExited) { throw "the app stopped with $($app.ExitCode)" }
           $app | Stop-Process
           $app.WaitForExit()
           Start-Process "$folder\uninstall.exe" "/S _?=$folder" -Wait
-          if (Test-Path "$folder\trove-rig.exe") { throw 'not removed' }
+          if (Test-Path "$folder\trove-rig*.exe") { throw 'not removed' }
 
       - name: Upload installer
         uses: actions/upload-artifact@v7

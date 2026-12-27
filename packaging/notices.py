@@ -12,7 +12,7 @@ packages = {package["id"]: package for package in data["packages"]}
 nodes = {node["id"]: node for node in data["resolve"]["nodes"]}
 
 found = set()
-wanted = [own["id"] for own in packages.values() if own["name"] == "trove-rig-editor"]
+wanted = [own["id"] for own in packages.values() if own["name"] in ("trove-rig-editor", "trove-rig-cli")]
 while wanted:
     own = wanted.pop()
     if own in found:
