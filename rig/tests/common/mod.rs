@@ -3,6 +3,8 @@
 use trove_rig::{Moment, Platform, TypeId, Types};
 
 #[cfg(windows)]
+pub mod bench;
+#[cfg(windows)]
 pub mod both;
 #[cfg(windows)]
 pub mod original;

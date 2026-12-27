@@ -4,239 +4,26 @@
 
 mod common;
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::HashSet;
 use std::ffi::{CString, c_char};
 use std::{fs, ptr, slice};
 
+use common::bench::{
+    Address, Aligned, BONE, Bench, Check, In, Ints, Out, TheirPose, pointer_at, some_transform,
+};
 use common::both::numbered;
-use common::original::{Original, call, pointer};
+use common::original::{Original, call};
 use common::random;
 use trove_rig::convert::convert;
 use trove_rig::mask::{Found, NamedMask};
 use trove_rig::matrix::{self, Matrix4};
 use trove_rig::names::captured;
-use trove_rig::pose::{PosedBone, Side};
+use trove_rig::pose::Side;
 use trove_rig::skeleton::{BoneSet, Lod, chain_up};
-use trove_rig::transform::{ORIENTATION, POSITION, SCALE_SHEAR, Transform};
+use trove_rig::transform::Transform;
 use trove_rig::{File, Limits, Mask, Pose, Skeleton, Tree, Types, WorldPose};
 
-type Address = *const u8;
-type In = *const f32;
-type Out = *mut f32;
-type Ints = *const i32;
-
-const BONE: usize = 164;
-const SIDES: [Side; 4] = [Side::Same, Side::Other, Side::Rest, Side::Gathered];
-
-#[derive(Default)]
-struct Check {
-    counts: BTreeMap<&'static str, [usize; 2]>,
-    place: String,
-}
-
-impl Check {
-    fn that(&mut self, what: &'static str, good: bool, detail: impl FnOnce() -> String) {
-        let counts = self.counts.entry(what).or_default();
-        counts[usize::from(!good)] += 1;
-        if !good && counts[1] < 4 {
-            println!("{what}, {}: {}", self.place, detail());
-        }
-    }
-
-    fn floats(&mut self, what: &'static str, ours: &[f32], theirs: &[f32]) {
-        let same = |(a, b): (&f32, &f32)| {
-            (a + 0.0).to_bits() == (b + 0.0).to_bits() || a.is_nan() && b.is_nan()
-        };
-        let good = ours.len() == theirs.len() && ours.iter().zip(theirs).all(same);
-        self.that(what, good, || format!("{ours:?} instead of {theirs:?}"));
-    }
-
-    fn pose(&mut self, what: &'static str, ours: &Pose, theirs: &TheirPose) {
-        for (i, own) in ours.bones().iter().enumerate() {
-            let (weight, local) = theirs.bone(i);
-            let [ours, theirs] =
-                [(own.weight, own.local), (weight, local)].map(|(weight, local)| {
-                    let mut all = vec![weight, local.parts as f32];
-                    all.extend(local.position);
-                    all.extend(local.orientation);
-                    all.extend(local.scale_shear);
-                    all
-                });
-            self.floats(what, &ours, &theirs);
-        }
-    }
-
-    fn matrices(&mut self, what: &'static str, ours: &[Matrix4], theirs: *const Matrix4) {
-        let theirs = unsafe { slice::from_raw_parts(theirs, ours.len()) };
-        for (ours, theirs) in ours.iter().zip(theirs) {
-            self.floats(what, ours, theirs);
-        }
-    }
-
-    fn finish(self) {
-        for (what, [good, bad]) in &self.counts {
-            println!("{what}: {good} good, {bad} bad");
-        }
-        assert!(self.counts.values().all(|counts| counts[1] == 0));
-    }
-}
-
-struct TheirPose<'a>(&'a Original, Address);
-
-impl<'a> TheirPose<'a> {
-    fn new(original: &'a Original, bones: usize) -> Self {
-        Self(
-            original,
-            call!(original, "GrannyNewLocalPose", (bones as i32 => i32) -> Address),
-        )
-    }
-
-    fn bone(&self, i: usize) -> (f32, Transform) {
-        let at = call!(self.0, "GrannyGetLocalPoseTransform", (self.1 => Address, i as i32 => i32) -> *const Transform);
-        unsafe {
-            (
-                at.byte_sub(8).cast::<f32>().read_unaligned(),
-                at.read_unaligned(),
-            )
-        }
-    }
-
-    fn copy(&self, from: &Self) {
-        call!(self.0, "GrannyCopyLocalPose", (from.1 => Address, self.1 => Address) -> ());
-    }
-}
-
-impl Drop for TheirPose<'_> {
-    fn drop(&mut self) {
-        call!(self.0, "GrannyFreeLocalPose", (self.1 => Address) -> ());
-    }
-}
-
-/// Memory where the original's faster functions want it.
-#[repr(C, align(16))]
-#[derive(Clone, Copy)]
-struct Aligned(Matrix4);
-
-fn some_transform(random: &mut impl FnMut() -> f32) -> Transform {
-    let mut row = |scale: f32| (random() * 2.0 - 1.0) * scale;
-    let mut new = Transform::IDENTITY;
-    new.parts = (row(4.0) + 4.0) as u32;
-    if new.has(POSITION) {
-        new.position = std::array::from_fn(|_| row(10.0));
-    }
-    if new.has(ORIENTATION) {
-        let q: [f32; 4] = std::array::from_fn(|_| row(1.0));
-        let length = q.iter().map(|v| v * v).sum::<f32>().sqrt();
-        new.orientation = q.map(|v| v / length);
-    }
-    if new.has(SCALE_SHEAR) {
-        for (i, v) in new.scale_shear.iter_mut().enumerate() {
-            *v = f32::from(u8::from(i % 4 == 0)) + row(0.3);
-        }
-    }
-    new
-}
-
-struct Bench<'a> {
-    original: &'a Original,
-    check: Check,
-    random: Box<dyn FnMut() -> f32>,
-}
-
-impl<'a> Bench<'a> {
-    /// The same made up pose twice. Opposite rotations can cancel out, which leaves no pose to go on with.
-    fn some_pose(
-        &mut self,
-        skeleton: &Skeleton,
-        theirs: Address,
-        lod: Option<(usize, Lod)>,
-    ) -> (Pose, TheirPose<'a>) {
-        loop {
-            let (own, other) = self.try_pose(skeleton, theirs, lod);
-            self.check.pose("gathered", &own, &other);
-            let whole = |bone: &PosedBone| bone.local.orientation[0].is_finite();
-            if own.bones().iter().all(whole) {
-                return (own, other);
-            }
-        }
-    }
-
-    fn try_pose(
-        &mut self,
-        skeleton: &Skeleton,
-        theirs: Address,
-        lod: Option<(usize, Lod)>,
-    ) -> (Pose, TheirPose<'a>) {
-        let count = skeleton.bones.len();
-        let (mut own, other) = (Pose::new(count), TheirPose::new(self.original, count));
-        let (original, random) = (self.original, &mut self.random);
-        own.begin();
-        call!(original, "GrannyBeginLocalPoseAccumulation", (
-            other.1 => Address, 0 => i32, count as i32 => i32, ptr::null() => Ints
-        ) -> ());
-        for (bone, own_bone) in skeleton.bones.iter().enumerate() {
-            for _ in 0..(random() * 4.0) as usize {
-                let (new, side) = (some_transform(random), SIDES[(random() * 4.0) as usize]);
-                let weight = if random() < 0.2 { 1.0 } else { random() * 0.5 };
-                own.add(bone, weight, side, &own_bone.local, &new);
-                call!(original, "GrannyAccumulateLocalTransform", (
-                    other.1 => Address, bone as i32 => i32, bone as i32 => i32, weight => f32, theirs => Address,
-                    side as i32 => i32, &new => *const Transform
-                ) -> ());
-            }
-        }
-        match lod {
-            None => {
-                own.finish(skeleton);
-                call!(original, "GrannyEndLocalPoseAccumulation", (
-                    other.1 => Address, 0 => i32, count as i32 => i32, theirs => Address, ptr::null() => Ints
-                ) -> ());
-            }
-            Some((needed, lod)) => {
-                own.finish_lod(skeleton, needed, &lod);
-                call!(original, "GrannyEndLocalPoseAccumulationLOD", (
-                    other.1 => Address, 0 => i32, count as i32 => i32, 0 => i32, needed as i32 => i32,
-                    theirs => Address, lod.error => f32, ptr::null() => Ints
-                ) -> ());
-            }
-        }
-        (own, other)
-    }
-
-    fn some_mask(&mut self, count: usize) -> (Mask, Address) {
-        let (original, random) = (self.original, &mut self.random);
-        let default = random();
-        let mut own = Mask::new(count, default);
-        let other =
-            call!(original, "GrannyNewTrackMask", (default => f32, count as i32 => i32) -> Address);
-        for (i, own) in own.weights.iter_mut().enumerate() {
-            if random() < 0.7 {
-                let weight = (random() * 1.2 - 0.1).clamp(0.0, 1.0);
-                *own = weight;
-                call!(original, "GrannySetTrackMaskBoneWeight", (other => Address, i as i32 => i32, weight => f32) -> ());
-            }
-        }
-        (own, other)
-    }
-
-    fn mask(&mut self, what: &'static str, ours: &Mask, theirs: Address) {
-        let weight = |i: usize| call!(self.original, "GrannyGetTrackMaskBoneWeight", (theirs => Address, i as i32 => i32) -> f32);
-        let count = ours.weights.len() + 1;
-        let theirs: Vec<_> = (0..count).map(weight).collect();
-        let ours: Vec<_> = (0..count).map(|i| ours.get(i)).collect();
-        self.check.floats(what, &ours, &theirs);
-    }
-
-    fn some_root(&mut self) -> Aligned {
-        let mut root = some_transform(&mut self.random);
-        root.parts = 7;
-        Aligned(root.matrix4())
-    }
-
-    fn pick(&mut self, count: usize) -> usize {
-        ((self.random)() * count as f32) as usize
-    }
-
+impl Bench<'_> {
     fn blending(&mut self, skeleton: &Skeleton, theirs: Address) {
         let (original, count) = (self.original, skeleton.bones.len());
         let (a, other_a) = self.some_pose(skeleton, theirs, None);
@@ -688,10 +475,6 @@ impl<'a> Bench<'a> {
             self.some_pose(skeleton, theirs, Some((needed, lod)));
         }
     }
-}
-
-fn pointer_at(at: Address, by: usize) -> Address {
-    unsafe { pointer(at.wrapping_add(by)) }
 }
 
 #[test]
