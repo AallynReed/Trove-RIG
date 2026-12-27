@@ -501,6 +501,9 @@ fn builds_like_the_original() {
         if random() < 0.5 {
             tolerances.normal = random();
             tolerances.other = random();
+            tolerances.tangent = random();
+            tolerances.binormal = random();
+            tolerances.cross = random();
         }
         check.place = format!("case {case}, {tangents} {split} {cosine} {columns:?}");
 
@@ -508,7 +511,14 @@ fn builds_like_the_original() {
         let there = call!(&original, "GrannyBeginMesh", (
             points as i32 => i32, triangles as i32 => i32, materials => i32, bones as i32 => i32, layout.0.as_ptr() => Address
         ) -> Address);
-        call!(&original, "GrannySetNormalTolerance", (there => Address, tolerances.normal => f32) -> ());
+        for (function, tolerance) in [
+            ("GrannySetNormalTolerance", tolerances.normal),
+            ("GrannySetTangentTolerance", tolerances.tangent),
+            ("GrannySetBinormalTolerance", tolerances.binormal),
+            ("GrannySetTangentBinormalCrossTolerance", tolerances.cross),
+        ] {
+            call!(&original, function, (there => Address, tolerance => f32) -> ());
+        }
         for i in 0..others {
             call!(&original, "GrannySetChannelTolerance", (there => Address, i as i32 => i32, tolerances.other => f32) -> ());
         }
@@ -657,6 +667,24 @@ fn builds_like_the_original() {
                 format!("{own:?} instead of {theirs:?}")
             });
         }
+        let to: Vec<i32> = (0..own_topology.groups.len() as i32)
+            .map(|i| i * 3 % 7)
+            .collect();
+        let mut own_topology = own_topology;
+        own_topology.change_materials(&to);
+        call!(&original, "GrannyRemapTopologyMaterials", (topology => Address, to.len() as i32 => i32, to.as_ptr() => Ints) -> ());
+        let at = pointer_at(
+            topology,
+            types.find(topology_type, "Groups", 8).unwrap().1 + 4,
+        );
+        let good = own_topology.groups.iter().enumerate();
+        let good = good
+            .into_iter()
+            .all(|(i, group)| group.material == int_at(at, i * 12));
+        check.that("other materials", good, || {
+            format!("{:?}", own_topology.groups)
+        });
+
         // The triangles are in the same piece of memory.
         original.free(vertices);
     }
