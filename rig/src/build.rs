@@ -3,11 +3,14 @@
 use std::collections::HashMap;
 
 use crate::compression::Compression;
+use crate::extra::Rows;
 use crate::file::{File, Place, Platform, Pointer, Section};
-use crate::types::{TypeId, Types};
+use crate::types::{Member, TypeId, Types};
 
+mod fill;
 mod object;
 
+pub use fill::Fill;
 pub use object::{Made, ObjectBuilder};
 
 /// The size of a pointer in what this builds.
@@ -112,6 +115,53 @@ impl Builder {
             }
         }
         start
+    }
+
+    /// Room for some structs of one of the original's types.
+    pub(crate) fn list_of(&mut self, types: &Types, name: &str, count: usize) -> (TypeId, Place) {
+        let of = types.named(name);
+        let of = of.unwrap_or_else(|| panic!("no type {name}"));
+        (of, self.room(count * types.size(of, POINTER)))
+    }
+
+    /// Writes a type for these rows.
+    pub(crate) fn columns(&mut self, rows: &Rows) -> Place {
+        let mut types = Types::new();
+        let members = rows.columns.iter().map(|column| Member {
+            name: Some(column.name.clone()),
+            kind: column.kind,
+            of: None,
+            width: match column.width {
+                1 => 0,
+                width => width as i32,
+            },
+            extra: column.extra,
+        });
+        let of = types.add(members.collect());
+        // Another set of types can use the same number.
+        let known = self.types.remove(&of);
+        let place = self.of(&types, of);
+        self.types.remove(&of);
+        self.types.extend(known.map(|known| (of, known)));
+        place
+    }
+
+    /// Takes in another file for this kind of machine, and gives its root's type and the root.
+    pub fn merge(&mut self, file: &File) -> (Place, Place) {
+        assert_eq!(file.platform, Platform::new(POINTER, false));
+        let starts: Vec<_> = file
+            .sections
+            .iter()
+            .map(|s| self.room(s.data.len()))
+            .collect();
+        let moved = |at: Place| after(starts[at.section as usize], at.offset as usize);
+        for (section, &start) in file.sections.iter().zip(&starts) {
+            self.put(start, &section.data);
+            for pointer in &section.pointers {
+                self.point(after(start, pointer.from as usize), moved(pointer.to));
+            }
+        }
+        (moved(file.root_type), moved(file.root))
     }
 
     fn reserve(&mut self, types: &Types, of: TypeId, left: &mut Vec<(TypeId, Place)>) -> Place {

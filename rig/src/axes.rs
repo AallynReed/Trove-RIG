@@ -26,16 +26,20 @@ impl Axes {
         let Some(tool) = root.object("ArtToolInfo")? else {
             return Ok(None);
         };
+        Self::from_tool(&tool).map(Some)
+    }
+
+    pub(crate) fn from_tool(tool: &Object) -> Result<Self, FileError> {
         let Some(units_per_meter) = tool.number("UnitsPerMeter")? else {
             return damaged("no units");
         };
-        Ok(Some(Self {
+        Ok(Self {
             units_per_meter,
             origin: tool.floats("Origin")?,
             right: tool.floats("RightVector")?,
             up: tool.floats("UpVector")?,
             back: tool.floats("BackVector")?,
-        }))
+        })
     }
 
     /// `None` if there is no way back, as when two axes are the same.

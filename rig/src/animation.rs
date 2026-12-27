@@ -1,8 +1,11 @@
 //! Animations: curves that move the bones of models, and other things over time.
 
+use crate::build::Fill;
 use crate::checksum::crc32;
 use crate::curve::{Curve, Moment};
 use crate::error::{FileError, damaged};
+use crate::extra::Extra;
+use crate::file::Place;
 use crate::names;
 use crate::quaternion::{self, Quaternion};
 use crate::skeleton::Skeleton;
@@ -19,6 +22,7 @@ pub struct Animation {
     pub loops: i32,
     pub flags: u32,
     pub groups: Vec<TrackGroup>,
+    pub extra: Option<Extra>,
 }
 
 /// `Animation::loops` says how often it plays, and 0 is forever.
@@ -41,6 +45,7 @@ pub struct TrackGroup {
     /// How far the model gets in one round.
     pub loop_translation: [f32; 3],
     pub periodic_loop: Option<PeriodicLoop>,
+    pub extra: Option<Extra>,
 }
 
 /// The movement of the model was taken out of the tracks.
@@ -113,7 +118,27 @@ impl Animation {
             loops: object.integer("DefaultLoopCount")?,
             flags: object.integer("Flags")? as u32,
             groups: groups.collect::<Result<_, _>>()?,
+            extra: Extra::read(object, "ExtendedData")?,
         })
+    }
+
+    /// Gives where the groups are.
+    pub(crate) fn write(&self, fill: &mut Fill) -> Result<Vec<Place>, FileError> {
+        let mut groups = Vec::new();
+        for group in &self.groups {
+            let mut fill = Fill::named(fill.out, fill.types, "TrackGroup");
+            group.write(&mut fill)?;
+            groups.push(fill.at);
+        }
+        fill.text("Name", &self.name)
+            .floats("Duration", &[self.duration])
+            .floats("TimeStep", &[self.time_step])
+            .floats("Oversampling", &[self.oversampling])
+            .references("TrackGroups", &groups)
+            .integer("DefaultLoopCount", self.loops)
+            .integer("Flags", self.flags as i32)
+            .extra("ExtendedData", &self.extra);
+        Ok(groups)
     }
 
     pub fn group_for_model(&self, name: &str) -> Option<usize> {
@@ -165,7 +190,61 @@ impl TrackGroup {
                 .object("PeriodicLoop")?
                 .map(|l| PeriodicLoop::read(&l))
                 .transpose()?,
+            extra: Extra::read(object, "ExtendedData")?,
         })
+    }
+
+    pub(crate) fn write(&self, fill: &mut Fill) -> Result<(), FileError> {
+        let periodic = self.periodic_loop.as_ref().map(|periodic| {
+            let mut fill = Fill::named(fill.out, fill.types, "PeriodicLoop");
+            fill.floats("Radius", &[periodic.radius])
+                .floats("dAngle", &[periodic.angle])
+                .floats("dZ", &[periodic.climb])
+                .floats("BasisX", &periodic.x)
+                .floats("BasisY", &periodic.y)
+                .floats("Axis", &periodic.axis);
+            fill.at
+        });
+        let errors = self.lod_errors.iter().map(|error| error.to_le_bytes());
+        fill.text("Name", &self.name)
+            .numbers("TransformLODErrors", &errors.collect::<Vec<_>>().concat())
+            .each("TextTracks", &self.texts, |fill, track| {
+                fill.text("Name", &track.name).each(
+                    "Entries",
+                    &track.entries,
+                    |fill, (time, text)| {
+                        fill.floats("TimeStamp", &[*time]).text("Text", text);
+                    },
+                );
+            })
+            .transform("InitialPlacement", &self.placement)
+            .integer("AccumulationFlags", self.flags as i32)
+            .floats("LoopTranslation", &self.loop_translation)
+            .reference("PeriodicLoop", periodic)
+            .extra("ExtendedData", &self.extra);
+
+        let mut result = Ok(());
+        fill.each("VectorTracks", &self.vectors, |fill, track| {
+            fill.text("Name", &track.name)
+                .integer("TrackKey", track.key as i32)
+                .integer("Dimension", track.values.dimension() as i32);
+            if let Err(error) = fill.curve("ValueCurve", &track.values) {
+                result = Err(error);
+            }
+        });
+        fill.each("TransformTracks", &self.tracks, |fill, track| {
+            fill.text("Name", &track.name)
+                .integer("Flags", track.flags as i32);
+            for (name, curve) in ["PositionCurve", "OrientationCurve", "ScaleShearCurve"]
+                .into_iter()
+                .zip(track.curves())
+            {
+                if let Err(error) = fill.curve(name, curve) {
+                    result = Err(error);
+                }
+            }
+        });
+        result
     }
 
     pub fn track(&self, name: &str) -> Option<usize> {
