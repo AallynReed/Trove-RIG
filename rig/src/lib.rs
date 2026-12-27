@@ -3,6 +3,7 @@
 pub mod animation;
 pub mod axes;
 pub mod build;
+pub mod camera;
 pub mod checksum;
 pub mod compression;
 pub mod control;
@@ -36,6 +37,7 @@ mod error;
 mod write;
 
 pub use animation::Animation;
+pub use camera::Camera;
 pub use control::Control;
 pub use curve::{Curve, Moment};
 pub use error::FileError;
