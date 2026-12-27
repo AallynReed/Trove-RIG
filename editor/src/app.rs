@@ -1204,9 +1204,13 @@ impl App {
     pub fn picture(&self, size: [f32; 2]) -> Picture {
         let view = self.orbit.view(size);
         let light = plus(&plus(&view.back(), &view.up(), 0.7), &view.right(), 0.35);
+        let camera = matrix::multiply4(&view.view, &view.projection);
+        let lines = self.picture.lines.as_chunks::<2>().0.iter();
+        let lines = lines.filter_map(|line| cut(line, &camera)).flatten();
         Picture {
-            camera: matrix::multiply4(&view.view, &view.projection),
+            camera,
             light: unit(&light),
+            lines: Arc::new(lines.collect()),
             ..self.picture.clone()
         }
     }
@@ -1365,6 +1369,35 @@ fn draw_bones(
     out
 }
 
+/// The part of a line that is in the picture. Not every driver copes with what is behind the camera.
+fn cut([a, b]: &[Vertex; 2], camera: &Matrix4) -> Option<[Vertex; 2]> {
+    let inside = |vertex: &Vertex| {
+        let [x, y, z] = vertex.place;
+        let [x, y, z, w] = [0, 1, 2, 3]
+            .map(|i| x * camera[i] + y * camera[4 + i] + z * camera[8 + i] + camera[12 + i]);
+        [w + x, w - x, w + y, w - y, z, w - z]
+    };
+    let (mut first, mut last) = (0f32, 1f32);
+    for (from, to) in inside(a).into_iter().zip(inside(b)) {
+        if from < 0.0 && to < 0.0 {
+            return None;
+        } else if from < 0.0 {
+            first = first.max(from / (from - to));
+        } else if to < 0.0 {
+            last = last.min(from / (from - to));
+        }
+    }
+    let at = |t: f32| Vertex {
+        place: plus(&a.place, &minus(&b.place, &a.place), t),
+        color: std::array::from_fn(|i| {
+            let [from, to] = [a, b].map(|own| f32::from(own.color[i]));
+            (from + (to - from) * t) as u8
+        }),
+        ..*a
+    };
+    (first < last).then(|| [at(first), at(last)])
+}
+
 /// Lines on the ground, as far apart as it looks right from here.
 fn grid(orbit: &Orbit, colors: &Colors) -> Vec<Vertex> {
     let [x, _, z] = orbit.axes;
@@ -1408,4 +1441,26 @@ fn grid(orbit: &Orbit, colors: &Colors) -> Vec<Vertex> {
         }
     }
     lines
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lines_end_at_the_edge_of_the_picture() {
+        let app = App::default();
+        let size = [800.0, 600.0];
+        let whole = app.picture.lines.len();
+        let picture = app.picture(size);
+        assert!(!picture.lines.is_empty() && picture.lines.len() < whole);
+        let view = app.orbit.view(size);
+        for vertex in picture.lines.iter() {
+            let [x, y, _] = view.to_window(size, vertex.place);
+            assert!(
+                (-1.0..=801.0).contains(&x) && (-1.0..=601.0).contains(&y),
+                "{x} {y}"
+            );
+        }
+    }
 }

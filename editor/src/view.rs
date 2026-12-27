@@ -713,7 +713,15 @@ fn status(app: &App, colors: Colors) -> Element<'_> {
         .project
         .skeleton(app.rig)
         .map_or(0, |own| own.bones.len());
-    let right = format!("{bones} bones, {} triangles", app.triangles());
+    let count = |count: usize, one: &str| match count {
+        1 => format!("1 {one}"),
+        _ => format!("{count} {one}s"),
+    };
+    let right = format!(
+        "{}, {}",
+        count(bones, "bone"),
+        count(app.triangles(), "triangle")
+    );
     let parts = row![
         container(left.wrapping(text::Wrapping::None))
             .width(Length::Fill)
