@@ -62,10 +62,8 @@ impl<'a> Tree<'a> {
     fn text_number(&self, at: Place) -> Result<u64, FileError> {
         let bytes = self.bytes(at, self.file.platform.pointer_size)?;
         let words = bytes.chunks(4).map(|word| u64::from(u32_at(word, 0)));
-        Ok(match self.file.platform.big_endian {
-            true => words.fold(0, |number, word| number << 32 | word),
-            false => words.rev().fold(0, |number, word| number << 32 | word),
-        })
+        // The original has the low word first in big endian files too.
+        Ok(words.rev().fold(0, |number, word| number << 32 | word))
     }
 
     pub(crate) fn has_strings(&self) -> bool {
@@ -130,6 +128,8 @@ impl<'a> Tree<'a> {
         let number = self.text_number(at)?;
         let text = usize::try_from(number).ok();
         match text.and_then(|number| strings.texts.get(number)) {
+            // The first stands for no text at all.
+            Some(text) if number == 0 && text.is_empty() => Ok(None),
             Some(text) => Ok(Some(text)),
             None => damaged(format!("the string database has no text {number}")),
         }

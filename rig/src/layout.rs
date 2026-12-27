@@ -6,6 +6,7 @@ use std::rc::Rc;
 use crate::compression::Compression;
 use crate::error::{FileError, damaged};
 use crate::file::{File, Mixed, Place, Platform, Pointer, Section};
+use crate::strings::Strings;
 use crate::tree::{Kind, Tree, Type, moved};
 
 const VERSION: u32 = 7;
@@ -47,6 +48,17 @@ impl Layout {
 
     /// Writes a new file with this object as its root.
     pub fn apply_to(&self, tree: &Tree, of: Place, at: Place) -> Result<File, FileError> {
+        Ok(self.lay(tree, of, at, None)?.0)
+    }
+
+    /// Also gives the texts in it. With a database, the file only has their numbers there.
+    pub(crate) fn lay(
+        &self,
+        tree: &Tree,
+        of: Place,
+        at: Place,
+        strings: Option<&Strings>,
+    ) -> Result<(File, Vec<Vec<u8>>), FileError> {
         let file = tree.file();
         let count = self.sections.len();
         let known = |section: u32| (section as usize) < count;
@@ -61,6 +73,7 @@ impl Layout {
             parts: vec![Default::default(); count],
             written: HashMap::new(),
             texts: HashMap::new(),
+            numbers: strings.map(Strings::numbers),
             same: HashMap::new(),
             kinds: Vec::new(),
             pointers: vec![Vec::new(); count],
@@ -73,20 +86,22 @@ impl Layout {
             return damaged("no root");
         };
         let (root, root_type) = (job.place(root), job.place(root_type));
-        Ok(File {
+        let file = File {
             platform: self.platform,
             version: VERSION,
             type_tag: file.type_tag,
             extra_tags: file.extra_tags,
-            string_database_checksum: match tree.has_strings() {
+            string_database_checksum: match (strings, tree.has_strings()) {
+                (Some(strings), _) => strings.checksum,
                 // The texts are in the file now.
-                true => 0,
-                false => file.string_database_checksum,
+                (None, true) => 0,
+                (None, false) => file.string_database_checksum,
             },
             root_type,
             root,
             sections: job.sections(),
-        })
+        };
+        Ok((file, job.texts.into_keys().collect()))
     }
 }
 
@@ -134,6 +149,7 @@ struct Job<'a> {
     parts: Vec<[Vec<u8>; 3]>,
     written: HashMap<Place, Spot>,
     texts: HashMap<Vec<u8>, Spot>,
+    numbers: Option<HashMap<Option<&'a [u8]>, u64>>,
     /// Which type stands for one that is the same.
     same: HashMap<Place, Place>,
     kinds: Vec<Place>,
@@ -179,7 +195,15 @@ impl Job<'_> {
             }
             Step::Type(of, wanted) => (self.type_at(of)?, wanted),
             Step::Text(at, wanted) => {
-                let Some(text) = self.tree.text(at)? else {
+                let text = self.tree.text(at)?;
+                if let Some(numbers) = &self.numbers {
+                    let Some(&number) = numbers.get(&text) else {
+                        return damaged("the string database doesn't have all its texts");
+                    };
+                    self.put_number(wanted, number);
+                    return Ok(None);
+                }
+                let Some(text) = text else {
                     return Ok(None);
                 };
                 let to = match self.texts.get(text) {
@@ -214,6 +238,16 @@ impl Job<'_> {
             None => {}
         }
         Ok(Some(to))
+    }
+
+    /// Where a pointer would be otherwise.
+    fn put_number(&mut self, wanted: Option<Wanted>, number: u64) {
+        let Some(Wanted::By(at)) = wanted else {
+            return;
+        };
+        let size = self.layout.platform.pointer_size;
+        let part = &mut self.parts[at.section as usize][at.part];
+        part[at.offset..][..size].copy_from_slice(&number.to_le_bytes()[..size]);
     }
 
     fn section(&self, at: Place) -> Option<u32> {

@@ -185,6 +185,15 @@ impl Original {
     }
 }
 
+/// Texts in a database
+impl Original {
+    /// Gives a file its texts back.
+    pub fn fill_texts(&self, file: &Loaded, database: &Loaded) -> bool {
+        let strings = call!(self, "GrannyGetStringDatabase", (database.file => Address) -> Address);
+        call!(self, "GrannyRemapFileStrings", (file.file => Address, strings => Address) -> bool)
+    }
+}
+
 /// Types
 impl Original {
     /// The names under which types are exported.
