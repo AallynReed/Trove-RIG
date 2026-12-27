@@ -1,0 +1,28 @@
+name: trove-rig
+arch: amd64
+platform: linux
+version: ${VERSION}
+release: "1"
+section: graphics
+maintainer: AallynReed <AallynReed@users.noreply.github.com>
+description: Edits Granny 3D rigs and animations.
+homepage: https://github.com/AallynReed/Trove-RIG
+license: AGPL-3.0-or-later
+contents:
+  - src: target/release/trove-rig
+    dst: /usr/bin/trove-rig
+  - src: packaging/linux/trove-rig.desktop
+    dst: /usr/share/applications/trove-rig.desktop
+  - src: editor/icons/icon.png
+    dst: /usr/share/icons/hicolor/256x256/apps/trove-rig.png
+  - src: LICENSE
+    dst: /usr/share/doc/trove-rig/copyright
+  - src: THIRD_PARTY_NOTICES.txt
+    dst: /usr/share/doc/trove-rig/THIRD_PARTY_NOTICES.txt
+overrides:
+  deb:
+    depends: [libc6, libvulkan1, libxkbcommon0, libxkbcommon-x11-0, libx11-6, libx11-xcb1, libxcursor1, libxi6, libxrandr2]
+  rpm:
+    depends: [vulkan-loader, libxkbcommon, libxkbcommon-x11, libX11, libX11-xcb, libXcursor, libXi, libXrandr]
+  archlinux:
+    depends: [vulkan-icd-loader, libxkbcommon, libxkbcommon-x11, libx11, libxcursor, libxi, libxrandr]

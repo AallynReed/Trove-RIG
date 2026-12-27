@@ -1,0 +1,165 @@
+name: Build
+
+on:
+  workflow_dispatch:
+  workflow_call:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    env:
+      CARGO_PROFILE_DEV_DEBUG: 0
+      ICED_TEST_BACKEND: tiny-skia
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Install Rust
+        run: rustup toolchain install stable --profile minimal --component clippy --component rustfmt --no-self-update
+
+      - name: Test
+        run: cargo test --workspace --locked --no-fail-fast
+
+      - name: Lint
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      - name: Format
+        run: cargo fmt --all --check
+
+  # Built on the oldest Ubuntu that is supported, so the packages run on everything newer.
+  linux:
+    needs: test
+    if: github.event_name == 'workflow_dispatch' || github.ref_type == 'tag'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Install Rust
+        run: rustup toolchain install stable --profile minimal --no-self-update
+
+      - name: Compile app
+        run: |
+          cargo build --release --locked -p trove-rig-editor
+          python3 packaging/notices.py x86_64-unknown-linux-gnu THIRD_PARTY_NOTICES.txt
+
+      - name: Build packages
+        run: |
+          archive="$RUNNER_TEMP/nfpm.tar.gz"
+          curl -fsSL -o "$archive" https://github.com/goreleaser/nfpm/releases/download/v2.49.2/nfpm_2.49.2_Linux_x86_64.tar.gz
+          echo "494554fc9105c0bcea5c5e8e6cb9b4ac155ff5b22f27501c9e9e8d8803ca1c15  $archive" | sha256sum --check
+          mkdir "$RUNNER_TEMP/nfpm" dist
+          tar -xzf "$archive" -C "$RUNNER_TEMP/nfpm"
+          VERSION="$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name == "trove-rig-editor") | .version')"
+          export VERSION
+          for kind in deb rpm archlinux; do
+            "$RUNNER_TEMP/nfpm/nfpm" package --config packaging/linux/nfpm.yaml --packager "$kind" --target dist/
+          done
+          ls -l dist
+
+      - name: Install and start
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends xvfb xauth imagemagick mesa-vulkan-drivers fonts-dejavu-core ./dist/*.deb
+          xvfb-run -a -s '-screen 0 1280x800x24' bash -c '
+            trove-rig & app=$!
+            sleep 15
+            kill -0 $app || exit 1
+            import -window root picture.png
+            kill $app'
+
+      - name: Upload picture
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: linux-picture
+          path: picture.png
+          if-no-files-found: ignore
+
+      - name: Upload packages
+        uses: actions/upload-artifact@v7
+        with:
+          name: linux
+          path: dist/*
+          if-no-files-found: error
+
+  installer:
+    needs: test
+    if: github.event_name == 'workflow_dispatch' || github.ref_type == 'tag'
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Install Rust
+        run: rustup toolchain install stable --profile minimal --no-self-update
+
+      - name: Install NSIS
+        run: |
+          $makensis = (Get-Command makensis -ErrorAction Ignore).Source
+          if (-not $makensis) {
+            choco install nsis --no-progress -y
+            $makensis = "${env:ProgramFiles(x86)}\NSIS\makensis.exe"
+          }
+          "MAKENSIS=$makensis" >> $env:GITHUB_ENV
+
+      - name: Compile app
+        env:
+          RUSTFLAGS: -C target-feature=+crt-static
+        run: |
+          cargo build --release --locked -p trove-rig-editor
+          if ($LASTEXITCODE) { throw 'cargo failed' }
+          python packaging/notices.py x86_64-pc-windows-msvc THIRD_PARTY_NOTICES.txt
+          if ($LASTEXITCODE) { throw 'notices failed' }
+
+      - name: Compile installer
+        run: |
+          $version = (cargo metadata --no-deps --format-version 1 | ConvertFrom-Json).packages |
+            Where-Object name -eq 'trove-rig-editor' | Select-Object -ExpandProperty version
+          New-Item -ItemType Directory -Force dist | Out-Null
+          $setup = "$PWD\dist\Trove-RIG_${version}_x64-setup.exe"
+          & $env:MAKENSIS -V2 "/DVERSION=$version" "/DAPP=$PWD\target\release\trove-rig.exe" "/DNOTICES=$PWD\THIRD_PARTY_NOTICES.txt" "/DOUT=$setup" packaging\setup.nsi
+          if ($LASTEXITCODE) { throw 'makensis failed' }
+          "SETUP=$setup" >> $env:GITHUB_ENV
+
+      - name: Install and remove
+        run: |
+          $folder = "$env:LOCALAPPDATA\Programs\Trove-RIG"
+          Start-Process $env:SETUP /S -Wait
+          if (-not (Test-Path "$folder\trove-rig.exe")) { throw 'not installed' }
+          $app = Start-Process "$folder\trove-rig.exe" -PassThru
+          Start-Sleep 10
+          if ($app.HasExited) { throw "the app stopped with $($app.ExitCode)" }
+          $app | Stop-Process
+          $app.WaitForExit()
+          Start-Process "$folder\uninstall.exe" "/S _?=$folder" -Wait
+          if (Test-Path "$folder\trove-rig.exe") { throw 'not removed' }
+
+      - name: Upload installer
+        uses: actions/upload-artifact@v7
+        with:
+          name: setup
+          path: dist/*-setup.exe
+          if-no-files-found: error

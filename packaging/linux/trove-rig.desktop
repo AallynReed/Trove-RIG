@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Trove-RIG
+Comment=Edit Granny 3D rigs and animations
+Exec=trove-rig %F
+Icon=trove-rig
+Categories=Graphics;3DGraphics;
+Terminal=false
