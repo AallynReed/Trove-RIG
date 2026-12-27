@@ -10,7 +10,7 @@ use crate::transform::{ORIENTATION, POSITION, SCALE_SHEAR, Transform, mix};
 use crate::world::WorldPose;
 
 /// Something with less weight than this changes nothing.
-const LEAST: f32 = 0.001;
+pub(crate) const LEAST: f32 = 0.001;
 /// Something with more weight than this replaces the other.
 const MOST: f32 = 0.999;
 

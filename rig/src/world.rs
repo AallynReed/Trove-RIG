@@ -61,6 +61,12 @@ impl WorldPose {
         }
     }
 
+    pub(crate) fn build_from(&mut self, skeleton: &Skeleton, locals: &[Transform], root: &Matrix4) {
+        for (i, local) in locals.iter().enumerate() {
+            self.place(skeleton, i, local, root);
+        }
+    }
+
     pub fn rest(&mut self, skeleton: &Skeleton, root: &Matrix4, bones: Range<usize>) {
         for i in bones {
             self.place(skeleton, i, &skeleton.bones[i].local, root);

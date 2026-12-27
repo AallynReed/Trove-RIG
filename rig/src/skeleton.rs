@@ -53,7 +53,7 @@ impl Lod {
         (self.error - error) * (1.0 / (self.error - self.fading * self.error))
     }
 
-    fn least(&self) -> f32 {
+    pub(crate) fn least(&self) -> f32 {
         if self.error > 0.0 {
             self.fading * self.error
         } else {

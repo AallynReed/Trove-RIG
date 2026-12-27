@@ -1,5 +1,6 @@
 //! How much each bone takes part.
 
+use crate::animation::TrackGroup;
 use crate::error::FileError;
 use crate::skeleton::Skeleton;
 use crate::tree::{Kind, Object};
@@ -65,6 +66,16 @@ impl Mask {
             _ => Found::Some,
         };
         Ok((mask, found))
+    }
+
+    /// Bones with a track get one of three weights, for tracks that do nothing, hold still, or move.
+    pub fn set_from_tracks(&mut self, skeleton: &Skeleton, group: &TrackGroup, weights: [f32; 3]) {
+        for track in &group.tracks {
+            if let Some(bone) = skeleton.bone_named(&track.name) {
+                let kind = usize::from(!track.is_identity()) + usize::from(track.is_animated());
+                self.weights[bone] = weights[kind];
+            }
+        }
     }
 
     pub fn get(&self, index: usize) -> f32 {

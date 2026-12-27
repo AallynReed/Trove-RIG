@@ -16,6 +16,17 @@ pub fn around(axis: &[f32; 3], angle: f32) -> Quaternion {
     [sin * axis[0], sin * axis[1], sin * axis[2], cos]
 }
 
+/// The turn from `a` to `b`: its axis, as long as the angle.
+pub fn turn_between(a: &Quaternion, b: &Quaternion) -> [f32; 3] {
+    let [x, y, z, w] = multiply(&conjugate(*a), b);
+    let sin = (y * y + x * x + z * z).sqrt();
+    let mut angle = f64::from(sin).atan2(f64::from(w)) as f32 * 2.0;
+    if sin != 0.0 {
+        angle /= sin;
+    }
+    [x * angle, y * angle, z * angle]
+}
+
 /// First `b`, then `a`.
 pub fn multiply(a: &Quaternion, b: &Quaternion) -> Quaternion {
     let [ax, ay, az, aw] = *a;
