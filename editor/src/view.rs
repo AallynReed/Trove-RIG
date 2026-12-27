@@ -230,6 +230,18 @@ impl<T> std::fmt::Display for Choice<T> {
     }
 }
 
+/// Leaves out the middle of a name that is too long, as names often only differ at the end.
+fn shorten(name: &str, most: usize) -> String {
+    let count = name.chars().count();
+    if count <= most {
+        return name.to_string();
+    }
+    let part = (most - 3) / 2;
+    let start = name.chars().take(part);
+    let end = name.chars().skip(count - part);
+    start.chain("...".chars()).chain(end).collect()
+}
+
 fn bones(app: &App, colors: Colors) -> Element<'_> {
     let edits = app.tab == Tab::Rig;
     let tools = match edits {
@@ -259,8 +271,8 @@ fn bones(app: &App, colors: Colors) -> Element<'_> {
         let own = |rig: Rig| Choice {
             value: rig,
             name: match app.project.skeleton(rig) {
-                Some(skeleton) if !skeleton.name.is_empty() => skeleton.name.clone(),
-                _ => app.project.documents[rig.document].name.clone(),
+                Some(skeleton) if !skeleton.name.is_empty() => shorten(&skeleton.name, 18),
+                _ => shorten(&app.project.documents[rig.document].name, 18),
             },
         };
         let all = rigs.into_iter().map(own).collect();
@@ -531,9 +543,12 @@ fn inspector(app: &App, colors: Colors) -> Element<'_> {
     };
     let own = &skeleton.bones[bone];
     if app.tab == Tab::Rig {
+        let most = if app.size.width < 1000.0 { 17 } else { 24 };
         let label = |parent: Option<usize>| Choice {
             value: parent,
-            name: parent.map_or("Nothing".to_string(), |i| skeleton.bones[i].name.clone()),
+            name: parent.map_or("Nothing".to_string(), |i| {
+                shorten(&skeleton.bones[i].name, most)
+            }),
         };
         // A bone can't hang from what hangs from it.
         let free = |&other: &usize| !skeleton.upwards(other, None).any(|above| above == bone);

@@ -97,7 +97,7 @@ impl Orbit {
         let radius = crate::shape::length(&crate::shape::minus(&most, &middle));
         Self {
             target: middle,
-            distance: (radius * 2.5).max(1e-3),
+            distance: (radius * 2.9).max(1e-3),
             ..*self
         }
     }
