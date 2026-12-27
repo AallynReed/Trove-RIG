@@ -256,6 +256,7 @@ impl Part {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(windows)]
     use crate::{Moment, Platform, TypeId, Types};
 
     struct Random(u64);

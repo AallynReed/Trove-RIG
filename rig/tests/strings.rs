@@ -5,7 +5,7 @@ mod common;
 use std::fs;
 
 use trove_rig::build::{Builder, ObjectBuilder};
-use trove_rig::{File, Layout, Limits, Platform, Strings, Tree, Types};
+use trove_rig::{File, Layout, Limits, Platform, Strings, Types};
 
 fn read(data: &[u8]) -> File {
     File::read(data, Limits::default()).unwrap()
@@ -42,6 +42,7 @@ fn makes_the_same_database() {
 fn keeps_texts_like_the_original() {
     use common::both::numbered;
     use common::original::{Original, Tags};
+    use trove_rig::Tree;
 
     let original = Original::load();
     let (mut good, mut bad, mut texts) = (0, Vec::new(), 0);

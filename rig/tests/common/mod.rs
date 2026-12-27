@@ -1,5 +1,6 @@
 #![allow(dead_code)]
 
+#[cfg(windows)]
 use trove_rig::{Moment, Platform, TypeId, Types};
 
 #[cfg(windows)]
