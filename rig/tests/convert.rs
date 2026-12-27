@@ -4,7 +4,9 @@ use std::ffi::CString;
 use std::fs;
 
 use trove_rig::build::Builder;
-use trove_rig::convert::{convert, convert_struct};
+use trove_rig::convert::{
+    convert, convert_replacing, convert_struct, convert_struct_with, merge_struct,
+};
 use trove_rig::{File, Kind, Limits, Member, Tree, TypeId, Types};
 
 use common::both::{Both, numbered};
@@ -224,4 +226,157 @@ fn random() -> impl FnMut() -> u32 {
         state ^= state << 5;
         state
     }
+}
+
+type Callback = extern "system" fn(*const u8, *const u8) -> *const u8;
+
+/// The types that variants get in place of their own, for the callback: curves without knots for those with floats, and
+/// something without a member in common for all the rest.
+static REPLACEMENTS: std::sync::OnceLock<[usize; 5]> = std::sync::OnceLock::new();
+
+extern "system" fn replace(of: *const u8, _: *const u8) -> *const u8 {
+    let [same, floats, frames, header, other] = *REPLACEMENTS.get().unwrap();
+    let same: extern "system" fn(*const u8, *const u8) -> bool =
+        unsafe { std::mem::transmute(same) };
+    if same(of, floats as _) {
+        return frames as _;
+    }
+    let inner = unsafe { pointer(of.wrapping_add(12)) };
+    match !inner.is_null() && same(inner, header as _) {
+        true => std::ptr::null(),
+        false => other as _,
+    }
+}
+
+#[test]
+#[ignore = "needs GRANNY_FILES and GRANNY_DLL"]
+fn replaces_variants_like_the_original() {
+    let original = Original::load();
+    let types = Types::standard();
+    let ids = [
+        "CurveDataDaK32fC32f",
+        "CurveDataDaKeyframes32f",
+        "CurveDataHeader",
+        "PixelLayout",
+    ];
+    let ids = ids.map(|name| types.named(name).unwrap());
+    let [floats, frames, header, other] = ids;
+    let copies = original.copy_types(&types);
+    let same = original.address("GrannyDataTypesAreEqualWithNames") as usize;
+    let [a, b, c, d] = ids.map(|id| copies[&id] as usize);
+    REPLACEMENTS.set([same, a, b, c, d]).unwrap();
+    let ours = |types: &Types, of: TypeId| {
+        if types.same(of, floats, true) {
+            return Some(frames);
+        }
+        let first = types.members(of).first().and_then(|member| member.of);
+        match first.is_some_and(|first| types.same(first, header, true)) {
+            true => None,
+            false => Some(other),
+        }
+    };
+    let (mut good, mut bad) = (0, Vec::new());
+    for path in common::files() {
+        let data = fs::read(&path).unwrap();
+        let file = File::read(&data, Limits::default()).unwrap();
+        let tree = Tree::with_budget(&file, usize::MAX);
+        if path.extension().unwrap() != "gr2" || numbered(&tree) {
+            continue;
+        }
+        let target = types.named("FileInfo").unwrap();
+        let ours = convert_replacing(&tree, &types, target, Some(&ours)).unwrap();
+        let loaded = original.read(&data).unwrap();
+        let target = original.exported_type("GrannyFileInfoType");
+        let theirs =
+            original.convert_tree_replacing(loaded.root(), target, replace as Callback as _);
+        match Both::compare_copies(&Tree::with_budget(&ours, usize::MAX), theirs) {
+            Ok(_) => good += 1,
+            Err(problem) => bad.push((path, problem)),
+        }
+        original.free(theirs.object);
+    }
+    common::finish("files with other variants", good, &bad);
+}
+
+/// Takes care of every 32-bit word itself, by turning its bits around.
+extern "system" fn invert(from: *const u8, old: *const u8, _: *const u8, new: *mut u8) -> bool {
+    let kind = unsafe { bytes(from, 4) }[0];
+    if kind == 20 {
+        let word = unsafe { old.cast::<u32>().read_unaligned() };
+        unsafe { new.cast::<u32>().write_unaligned(!word) };
+    }
+    kind == 20
+}
+
+/// Structs with some members in common and some not, merged and with a handler.
+#[test]
+#[ignore = "needs GRANNY_DLL"]
+fn merges_structs_like_the_original() {
+    let original = Original::load();
+    let mut random = random();
+    let kinds: Vec<_> = (10..=21).filter_map(Kind::from_code).collect();
+    let mut count = 0;
+    for _ in 0..50_000 {
+        let mut types = Types::new();
+        let mut make = |types: &mut Types, inner: Option<TypeId>| {
+            let mut members = Vec::new();
+            for name in ["A", "b", "C", "D", "Inner"] {
+                if random().is_multiple_of(4) {
+                    continue;
+                }
+                let inline = name == "Inner" && inner.is_some();
+                members.push(Member {
+                    name: Some(name.into()),
+                    kind: match inline {
+                        true => Kind::Inline,
+                        false => kinds[random() as usize % kinds.len()],
+                    },
+                    of: inner.filter(|_| inline),
+                    width: (random() % 4) as i32,
+                    extra: [0; 3],
+                });
+            }
+            types.add(members)
+        };
+        let inner = [(); 2].map(|_| make(&mut types, None));
+        let [a, b] = inner.map(|inner| make(&mut types, Some(inner)));
+        let mut noise = |len| -> Vec<u8> { (0..len).map(|_| random() as u8).collect() };
+        let data = noise(types.size(a, 8));
+        let onto = noise(types.size(b, 8));
+        for handled in [false, true] {
+            let handler = handled.then_some(invert as *const u8);
+            let mut ours_handler = |from: &Member, old: &[u8], _: &Member, new: &mut [u8]| {
+                if from.kind == Kind::U32 && handled {
+                    // Too little room is the handler's own business, the original doesn't check.
+                    let len = new.len().min(4);
+                    old[..len]
+                        .iter()
+                        .zip(new)
+                        .for_each(|(old, new)| *new = !old);
+                }
+                from.kind == Kind::U32 && handled
+            };
+            // The handler of the test writes whole words.
+            let words = types.members(b).iter().chain(types.members(inner[1]));
+            let words = words.filter(|m| m.kind != Kind::Inline);
+            if handled && words.clone().any(|m| types.member_size(m, 8) < 4) {
+                continue;
+            }
+            let mut merged = onto.clone();
+            merge_struct(&types, a, &data, b, &mut merged, Some(&mut ours_handler)).unwrap();
+            let theirs = original.merge_struct(&types, a, b, &data, &onto, handler);
+            assert_eq!(
+                merged,
+                theirs,
+                "{:?} {:?}",
+                types.members(a),
+                types.members(b)
+            );
+            let made = convert_struct_with(&types, a, &data, b, &mut ours_handler).unwrap();
+            let theirs = original.convert_struct_with(&types, a, b, &data, handler);
+            assert_eq!(made, theirs);
+            count += 1;
+        }
+    }
+    println!("{count} structs");
 }

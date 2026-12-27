@@ -18,10 +18,25 @@ pub struct Both<'a> {
     /// The file has numbers for texts. The original loses some when it changes the size of pointers.
     numbered: bool,
     structs: usize,
+    copies: Option<HashSet<(Place, Place, Address)>>,
 }
 
 impl<'a> Both<'a> {
     pub fn compare(tree: &'a Tree<'a>, theirs: Variant, numbered: bool) -> Result<usize, String> {
+        Self::walk(tree, theirs, numbered, false)
+    }
+
+    /// Like `compare`, but the original may have several copies of what is one struct for us.
+    pub fn compare_copies(tree: &'a Tree<'a>, theirs: Variant) -> Result<usize, String> {
+        Self::walk(tree, theirs, false, true)
+    }
+
+    fn walk(
+        tree: &'a Tree<'a>,
+        theirs: Variant,
+        numbered: bool,
+        copies: bool,
+    ) -> Result<usize, String> {
         let file = tree.file();
         let mut both = Self {
             tree,
@@ -30,6 +45,7 @@ impl<'a> Both<'a> {
             seen: HashMap::new(),
             left: vec![(file.root_type, file.root, theirs)],
             structs: 0,
+            copies: copies.then(HashSet::new),
             numbered,
         };
         while let Some((of, at, theirs)) = both.left.pop() {
@@ -73,6 +89,12 @@ impl<'a> Both<'a> {
     }
 
     fn follow(&mut self, of: Place, at: Place, theirs: Variant) -> Result<(), String> {
+        if let Some(copies) = &mut self.copies {
+            if copies.insert((of, at, theirs.object)) {
+                self.left.push((of, at, theirs));
+            }
+            return Ok(());
+        }
         match self.seen.insert((of, at), theirs.object) {
             None => self.left.push((of, at, theirs)),
             Some(known) if known == theirs.object => {}

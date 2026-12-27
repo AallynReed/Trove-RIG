@@ -32,6 +32,48 @@ impl Units {
     }
 }
 
+const IDENTITY: [f32; 17] = [
+    0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0,
+];
+
+const FIRST_NUMBER: u32 = 0x10001;
+
+/// The original's list of types by number. Two numbers are not in use.
+const NUMBERED: [&str; 32] = [
+    "Animation",
+    "ArtToolInfo",
+    "Curve2",
+    "ExporterInfo",
+    "MaterialMap",
+    "Material",
+    "BoneBinding",
+    "MaterialBinding",
+    "MorphTarget",
+    "Mesh",
+    "ModelMeshBinding",
+    "Model",
+    "PeriodicLoop",
+    "PixelLayout",
+    "",
+    "",
+    "Bone",
+    "Skeleton",
+    "String",
+    "TextureMIPLevel",
+    "TextureImage",
+    "Texture",
+    "VectorTrack",
+    "TransformTrack",
+    "TextTrackEntry",
+    "TextTrack",
+    "TrackGroup",
+    "TriMaterialGroup",
+    "TriAnnotationSet",
+    "TriTopology",
+    "VertexAnnotationSet",
+    "VertexData",
+];
+
 /// A set of types, which may refer to each other.
 #[derive(Clone, Debug, Default)]
 pub struct Types {
@@ -155,6 +197,78 @@ impl Types {
         })
     }
 
+    /// The type with this number in the original's list.
+    pub fn numbered(&self, number: u32) -> Option<TypeId> {
+        let place = number.checked_sub(FIRST_NUMBER)? as usize;
+        self.named(NUMBERED.get(place)?)
+    }
+
+    /// Finds a member by its name, and how far into the struct it is.
+    pub fn find(&self, of: TypeId, name: &str, pointer: usize) -> Option<(&Member, usize)> {
+        let mut at = 0;
+        for member in self.members(of) {
+            if member.is_named(name) {
+                return Some((member, at));
+            }
+            at += self.member_size(member, pointer);
+        }
+        None
+    }
+
+    /// Takes a member out of a type and out of a struct of it.
+    pub fn remove(&mut self, of: TypeId, data: &mut Vec<u8>, name: &str, pointer: usize) -> bool {
+        let Some((member, at)) = self.find(of, name, pointer) else {
+            return false;
+        };
+        let end = at + self.member_size(member, pointer);
+        if end > data.len() {
+            return false;
+        }
+        data.drain(at..end);
+        let place = self.members(of).iter().position(|m| m.is_named(name));
+        place.map(|place| self.all[of.0].remove(place)).is_some()
+    }
+
+    /// A struct with nothing in it: all zero, except transforms, which leave things in their place.
+    pub fn empty(&self, of: TypeId, pointer: usize) -> Vec<u8> {
+        let mut data = Vec::new();
+        for member in self.members(of) {
+            for _ in 0..member.count() {
+                match (member.kind, member.of) {
+                    (Kind::Inline, Some(of)) => data.extend(self.empty(of, pointer)),
+                    (Kind::Transform, _) => {
+                        data.extend(IDENTITY.iter().flat_map(|v| v.to_le_bytes()))
+                    }
+                    (kind, _) => data.extend(vec![0; kind.size(pointer)]),
+                }
+            }
+        }
+        data
+    }
+
+    /// Turns the byte order around in all structs in `data`. Pointers stay as they are, except in lists.
+    pub fn reverse(&self, of: TypeId, data: &mut [u8], pointer: usize) {
+        let size = self.size(of, pointer);
+        if size == 0 {
+            return;
+        }
+        for item in data.chunks_exact_mut(size) {
+            let mut rest = item;
+            for member in self.members(of) {
+                let (own, others) = rest.split_at_mut(self.member_size(member, pointer));
+                rest = others;
+                match (member.kind, member.of, self.member_units(member)) {
+                    (Kind::Inline, Some(of), _) => self.reverse(of, own, pointer),
+                    (_, _, Units(unit @ (2 | 4))) => {
+                        let units = own.chunks_exact_mut(unit as usize);
+                        units.for_each(|unit| unit.reverse());
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
     /// The size of one, without the width. `pointer` is the size of a pointer.
     pub fn unit_size(&self, member: &Member, pointer: usize) -> usize {
         match (member.kind, member.of) {
@@ -268,6 +382,11 @@ impl Types {
 }
 
 impl Member {
+    pub fn is_named(&self, name: &str) -> bool {
+        let own = self.name.as_deref();
+        own.is_some_and(|own| own.eq_ignore_ascii_case(name))
+    }
+
     /// How many follow one another.
     pub fn count(&self) -> usize {
         match usize::try_from(self.width) {

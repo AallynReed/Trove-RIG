@@ -6,6 +6,10 @@ use crate::compression::Compression;
 use crate::file::{File, Place, Platform, Pointer, Section};
 use crate::types::{TypeId, Types};
 
+mod object;
+
+pub use object::{Made, ObjectBuilder};
+
 /// The size of a pointer in what this builds.
 pub const POINTER: usize = 8;
 
@@ -66,6 +70,13 @@ impl Builder {
         if let Some(target) = self.target(from) {
             self.point(to, target);
         }
+    }
+
+    /// Fills a variant member at `at`.
+    pub fn variant(&mut self, types: &Types, at: Place, made: Made) {
+        let of = self.of(types, made.of);
+        self.point(at, of);
+        self.point(after(at, POINTER), made.at);
     }
 
     pub fn text(&mut self, text: &[u8]) -> Place {

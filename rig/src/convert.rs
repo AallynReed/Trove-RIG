@@ -38,10 +38,24 @@ const CURVES: [&str; 19] = [
 ///
 /// Members are found by name. Those that `target` doesn't have are left out, and new ones are empty.
 pub fn convert(tree: &Tree, standard: &Types, target: TypeId) -> Result<File, FileError> {
+    convert_replacing(tree, standard, target, None)
+}
+
+/// Says which type a variant's object should have instead of the one it has, if any.
+pub type Replace<'a> = &'a dyn Fn(&Types, TypeId) -> Option<TypeId>;
+
+/// Like `convert`, and also converts what variant members refer to where `replace` asks for it.
+pub fn convert_replacing(
+    tree: &Tree,
+    standard: &Types,
+    target: TypeId,
+    replace: Option<Replace>,
+) -> Result<File, FileError> {
     let mut types = standard.clone();
     let mut known = HashMap::new();
     let source = types.import(tree, tree.file().root_type, &mut known)?;
     let mut job = Job::new(tree, &types, known);
+    job.replace = replace;
     let root = job.object(source, tree.file().root, target, Match::Names)?;
     while let Some(copy) = job.left.pop() {
         job.fill(copy)?;
@@ -59,6 +73,48 @@ pub fn convert_struct(
     source: TypeId,
     data: &[u8],
     target: TypeId,
+) -> Result<Vec<u8>, FileError> {
+    one_struct(types, source, data, target, None, None)
+}
+
+/// Gets the two members, the old bytes and the room for the new ones. Returns whether it has taken care of them.
+pub type Handler<'a> = &'a mut dyn FnMut(&Member, &[u8], &Member, &mut [u8]) -> bool;
+
+/// Like `convert_struct`, but asks `handler` first about each member that isn't a struct itself.
+pub fn convert_struct_with(
+    types: &Types,
+    source: TypeId,
+    data: &[u8],
+    target: TypeId,
+    handler: Handler,
+) -> Result<Vec<u8>, FileError> {
+    one_struct(types, source, data, target, None, Some(handler))
+}
+
+/// Puts the members that both have into `onto`, and leaves its others alone. Pointers become empty.
+pub fn merge_struct(
+    types: &Types,
+    source: TypeId,
+    data: &[u8],
+    target: TypeId,
+    onto: &mut [u8],
+    handler: Option<Handler>,
+) -> Result<(), FileError> {
+    if onto.len() < types.size(target, POINTER) {
+        return damaged("the struct to merge into is too short");
+    }
+    let merged = one_struct(types, source, data, target, Some(onto), handler)?;
+    onto[..merged.len()].copy_from_slice(&merged);
+    Ok(())
+}
+
+fn one_struct(
+    types: &Types,
+    source: TypeId,
+    data: &[u8],
+    target: TypeId,
+    onto: Option<&[u8]>,
+    handler: Option<Handler>,
 ) -> Result<Vec<u8>, FileError> {
     let place = Place::default();
     let file = File {
@@ -80,22 +136,35 @@ pub fn convert_struct(
     };
     let tree = Tree::new(&file);
     let mut job = Job::new(&tree, types, HashMap::new());
-    let to = job.out.room(types.size(target, POINTER));
+    job.handler = handler;
+    let size = types.size(target, POINTER);
+    let to = job.out.room(size);
+    let by = match onto {
+        Some(onto) => {
+            job.out.put(to, &onto[..size]);
+            Match::Merge
+        }
+        None => Match::Names,
+    };
     job.fill(Copy {
         source,
         from: place,
         target,
         to,
-        by: Match::Names,
+        by,
     })?;
-    Ok(job.out.bytes(to, types.size(target, POINTER)).to_vec())
+    Ok(job.out.bytes(to, size).to_vec())
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum Match {
     Names,
+    /// By names too, but what isn't found stays as it is.
+    Merge,
     /// Both types look the same, so each member belongs to the one in the same place.
     Order,
+    /// The same, and variants keep their types.
+    Kept,
 }
 
 /// A struct in the source, and where it goes.
@@ -107,7 +176,7 @@ struct Copy {
     by: Match,
 }
 
-struct Job<'a> {
+struct Job<'a, 'b> {
     tree: &'a Tree<'a>,
     /// Curves are always converted, because they can hide an old one.
     curve: Option<TypeId>,
@@ -120,11 +189,15 @@ struct Job<'a> {
     pointers: HashMap<TypeId, bool>,
     /// Written last, over what the source has.
     formats: Vec<(Place, u8)>,
+    /// The type and object of each variant, by where it is.
+    variants: HashMap<Place, (TypeId, Place)>,
+    replace: Option<Replace<'b>>,
+    handler: Option<Handler<'b>>,
 }
 
 type Layout = Rc<[(Member, usize)]>;
 
-impl<'a> Job<'a> {
+impl<'a> Job<'a, '_> {
     fn new(tree: &'a Tree<'a>, types: &Types, known: HashMap<Place, TypeId>) -> Self {
         Self {
             tree,
@@ -137,6 +210,9 @@ impl<'a> Job<'a> {
             layouts: HashMap::new(),
             pointers: HashMap::new(),
             formats: Vec::new(),
+            variants: HashMap::new(),
+            replace: None,
+            handler: None,
         }
     }
 
@@ -172,7 +248,7 @@ impl<'a> Job<'a> {
         }
         let to = self.out.room(new * count);
         self.done.insert((from, target, by, count), to);
-        if by == Match::Order && old == new && !self.has_pointers(source) {
+        if matches!(by, Match::Order | Match::Kept) && old == new && !self.has_pointers(source) {
             self.out.put(to, bytes);
             return Ok(to);
         }
@@ -199,8 +275,8 @@ impl<'a> Job<'a> {
         for (i, (member, to)) in new.iter().enumerate() {
             let to = after(copy.to, *to);
             let found = match copy.by {
-                Match::Order => old.get(i),
-                Match::Names => old.iter().find(|(own, _)| alike(own, member)),
+                Match::Order | Match::Kept => old.get(i),
+                Match::Names | Match::Merge => old.iter().find(|(own, _)| alike(own, member)),
             };
             if copy.by == Match::Names {
                 self.clear(member, to);
@@ -214,7 +290,7 @@ impl<'a> Job<'a> {
             }
         }
         if copy.by == Match::Names && self.is_curve(&new) {
-            self.set_format(&old, copy.from, copy.to)?;
+            self.set_format(copy.to);
         }
         Ok(())
     }
@@ -296,6 +372,15 @@ impl<'a> Job<'a> {
         let width = own.count().min(member.count());
         let old = self.unit_size(own, self.pointer());
         let new = self.unit_size(member, POINTER);
+        if let Some(handler) = &mut self.handler
+            && own.kind != Kind::Inline
+        {
+            let bytes = self.tree.bytes(from, old * own.count())?;
+            let room = self.out.bytes(to, new * member.count());
+            if handler(own, bytes, member, room) {
+                return Ok(());
+            }
+        }
         match (own.kind, member.kind) {
             (Kind::Inline, Kind::Inline) => {
                 let (Some(source), Some(target)) = (own.of, member.of) else {
@@ -312,7 +397,7 @@ impl<'a> Job<'a> {
                 }
             }
             (Kind::Inline, _) | (_, Kind::Inline) => {}
-            (a, b) if a == b && a.refers() => self.follow(own, from, member, to)?,
+            (a, b) if a == b && a.refers() => self.follow(own, from, member, to, by)?,
             (a, b) if a == b => {
                 let bytes = self.tree.bytes(from, old * width)?;
                 self.out.put(to, bytes);
@@ -341,8 +426,10 @@ impl<'a> Job<'a> {
         from: Place,
         member: &Member,
         to: Place,
+        outer: Match,
     ) -> Result<(), FileError> {
         let pointer = self.pointer();
+        let kept = own.kind == Kind::VariantArray || outer == Match::Kept;
         let (of, mut from, mut to) = match own.kind {
             Kind::Text => {
                 if let Some(text) = self.tree.text(from)? {
@@ -356,9 +443,18 @@ impl<'a> Job<'a> {
                 let of = match self.tree.target(from) {
                     Some(of) => {
                         let of = self.types.import(self.tree, of, &mut self.known)?;
-                        let at = self.out.of(&self.types, of);
+                        let full = self.tree.target(moved(from, pointer)?).is_some();
+                        let other = match self.replace {
+                            Some(replace) if full && !kept => replace(&self.types, of),
+                            _ => None,
+                        };
+                        let new = match other {
+                            Some(new) if !self.types.same(of, new, true) => new,
+                            _ => of,
+                        };
+                        let at = self.out.of(&self.types, new);
                         self.out.point(to, at);
-                        Some((of, of))
+                        Some((of, new))
                     }
                     None => None,
                 };
@@ -379,14 +475,28 @@ impl<'a> Job<'a> {
         if count == 0 {
             return Ok(());
         }
-        let by =
-            match source == target || self.types.same_without(source, target, false, self.curve) {
-                true => Match::Order,
-                false => Match::Names,
-            };
+        let variant = matches!(own.kind, Kind::Variant | Kind::VariantArray);
+        let by = match source == target {
+            true if kept => Match::Kept,
+            true => Match::Order,
+            false if variant => Match::Names,
+            false => match self.types.same_without(source, target, false, self.curve) {
+                true if kept => Match::Kept,
+                // With replacing, the original goes by the names in lists.
+                true if self.replace.is_none() || own.kind == Kind::Reference => Match::Order,
+                _ => Match::Names,
+            },
+        };
         if own.kind != Kind::References {
             let data = self.array(source, at, target, by, count)?;
             self.out.point(to, data);
+            if own.kind == Kind::Variant && self.curve.is_some() {
+                let start = Place {
+                    offset: to.offset - POINTER as u32,
+                    ..to
+                };
+                self.variants.insert(start, (target, data));
+            }
             return Ok(());
         }
         self.tree.bytes(at, count.saturating_mul(pointer))?;
@@ -456,30 +566,17 @@ impl<'a> Job<'a> {
     }
 
     /// The format in a curve follows from its type, whatever the file says.
-    fn set_format(
-        &mut self,
-        old: &[(Member, usize)],
-        from: Place,
-        to: Place,
-    ) -> Result<(), FileError> {
-        let own = old.iter().find(|(own, _)| {
-            own.kind == Kind::Variant && own.name.as_deref().is_some_and(is_curve_data)
-        });
-        let Some((_, at)) = own else {
-            return Ok(());
+    fn set_format(&mut self, to: Place) {
+        let Some((of, curve)) = self.variants.get(&to).copied() else {
+            return;
         };
-        let Some(of) = self.tree.target(moved(from, *at)?) else {
-            return Ok(());
-        };
-        let of = self.types.import(self.tree, of, &mut self.known)?;
         let format = CURVES.iter().position(|name| {
-            let curve = self.types.named(name);
-            curve.is_some_and(|curve| self.types.same(curve, of, true))
+            let known = self.types.named(name);
+            known.is_some_and(|known| self.types.same(known, of, true))
         });
-        if let (Some(format), Some(curve)) = (format, self.out.target(after(to, POINTER))) {
+        if let Some(format) = format {
             self.formats.push((curve, format as u8));
         }
-        Ok(())
     }
 
     fn number(&self, kind: Kind, at: Place) -> Result<Number, FileError> {
@@ -502,10 +599,6 @@ impl<'a> Job<'a> {
             _ => None,
         })
     }
-}
-
-fn is_curve_data(name: &str) -> bool {
-    name.eq_ignore_ascii_case("CurveData")
 }
 
 fn alike(a: &Member, b: &Member) -> bool {

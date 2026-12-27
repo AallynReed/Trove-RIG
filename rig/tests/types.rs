@@ -3,8 +3,10 @@
 use std::collections::HashMap;
 use std::fs;
 
+use trove_rig::build::{Builder, ObjectBuilder};
 use trove_rig::{File, Limits, Tree, TypeId, Types};
 
+use common::both::Both;
 use common::original::Original;
 
 mod common;
@@ -129,4 +131,81 @@ fn judges_types_like_the_original() {
         }
     }
     println!("{alike} alike, {starts} beginnings");
+}
+
+/// Empty structs, turned around, and with members taken out.
+#[test]
+#[ignore = "needs GRANNY_DLL"]
+fn changes_structs_like_the_original() {
+    let original = Original::load();
+    let mut types = Types::standard();
+    for name in VERTICES {
+        types.add_vertex(name).unwrap();
+    }
+    for (place, name) in original.numbered_types() {
+        let of = types.numbered(place).expect(&name);
+        let copies = original.copy_types(&types);
+        assert!(original.same_types(copies[&of], original.numbered_type(place), true));
+    }
+    assert_eq!(original.numbered_types().len(), 30);
+    assert_eq!(
+        [0, 0x1_000f, 0x1_0021].map(|i| types.numbered(i)),
+        [None; 3]
+    );
+
+    let copies = original.copy_types(&types);
+    let mut removed = 0;
+    for of in types.ids() {
+        let empty = types.empty(of, 8);
+        assert_eq!(empty.len(), types.size(of, 8));
+        assert_eq!(empty, original.empty(copies[&of], empty.len()));
+        let mut data: Vec<u8> = (0..empty.len() * 3).map(|i| (i * 37) as u8).collect();
+        let theirs = original.reverse(copies[&of], 3, &data);
+        types.reverse(of, &mut data, 8);
+        assert_eq!(data, theirs);
+        let names = types.members(of).iter().map(|m| m.name.clone().unwrap());
+        for name in names.chain(["nothing".into()]) {
+            let mut fewer = types.clone();
+            let mut one = data[..empty.len()].to_vec();
+            let one_copy = original.copy_types(&types)[&of];
+            let place = types.find(of, &name.to_uppercase(), 8).map(|found| found.1);
+            assert_eq!(place, original.find(copies[&of], &name));
+            let found = fewer.remove(of, &mut one, &name, 8);
+            let theirs = original.remove(one_copy, &data[..empty.len()], &name);
+            assert_eq!(found, theirs.is_some());
+            let Some(theirs) = theirs else {
+                continue;
+            };
+            assert_eq!(one, theirs[..one.len()]);
+            let copy = original.copy_types(&fewer)[&of];
+            assert!(original.same_types(copy, one_copy, true));
+            removed += 1;
+        }
+    }
+    println!("{removed} members removed");
+}
+
+/// An object made of one member of every sort.
+#[test]
+#[ignore = "needs GRANNY_DLL"]
+fn builds_objects_like_the_original() {
+    let original = Original::load();
+    let mut types = Types::standard();
+    let float = types.named("Real32").unwrap();
+    let mut out = Builder::new();
+    let numbers = out.room(12);
+    out.put(numbers, &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
+    let mut object = ObjectBuilder::new();
+    object.integer("Whole", -5).unsigned("Word", 0xffff_fff0);
+    object.float("Part", 1.25).integers("Many", &[1, -2, 3]);
+    object.floats("Parts", &[0.5, -0.5]);
+    object.text(&mut out, "Text", Some("some text"));
+    object.reference("One", float, Some(numbers));
+    object.array("List", float, Some(numbers), 3);
+    let made = object.finish(&mut out, &mut types);
+    let of = out.of(&types, made.of);
+    let file = out.finish(of, made.at);
+    let theirs = original.build_object();
+    let structs = Both::compare(&Tree::new(&file), theirs, false).unwrap();
+    assert!(structs >= 4);
 }

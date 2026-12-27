@@ -44,7 +44,7 @@ impl Original {
         Self(module)
     }
 
-    fn address(&self, name: &str) -> *const c_void {
+    pub fn address(&self, name: &str) -> *const c_void {
         let name = CString::new(name).unwrap();
         let address = unsafe { GetProcAddress(self.0, name.as_ptr()) };
         assert!(!address.is_null(), "no function {name:?}");
@@ -209,8 +209,17 @@ impl Original {
 
     /// The converted tree has to be freed by its object.
     pub fn convert_tree(&self, root: Variant, target: Address) -> Variant {
+        self.convert_tree_replacing(root, target, ptr::null())
+    }
+
+    pub fn convert_tree_replacing(
+        &self,
+        root: Variant,
+        target: Address,
+        replace: Address,
+    ) -> Variant {
         let object = call!(self, "GrannyConvertTree", (
-            root.of => Address, root.object => Address, target => Address, ptr::null() => Address, ptr::null_mut() => *mut u64
+            root.of => Address, root.object => Address, target => Address, replace => Address, ptr::null_mut() => *mut u64
         ) -> Address);
         assert!(!object.is_null());
         Variant { of: target, object }
@@ -233,6 +242,132 @@ impl Original {
             copies[&source] => Address, data.as_ptr() => Address, copies[&target] => Address, out.as_mut_ptr() => *mut u8, ptr::null() => Address
         ) -> ());
         out
+    }
+
+    pub fn convert_struct_with(
+        &self,
+        types: &Types,
+        source: TypeId,
+        target: TypeId,
+        data: &[u8],
+        handler: Option<Address>,
+    ) -> Vec<u8> {
+        let copies = self.copy_types(types);
+        let mut out = vec![0xee; types.size(target, 8)];
+        call!(self, "GrannyConvertSingleObject", (
+            copies[&source] => Address, data.as_ptr() => Address, copies[&target] => Address, out.as_mut_ptr() => *mut u8, handler.unwrap_or(ptr::null()) => Address
+        ) -> ());
+        out
+    }
+
+    pub fn merge_struct(
+        &self,
+        types: &Types,
+        source: TypeId,
+        target: TypeId,
+        data: &[u8],
+        onto: &[u8],
+        handler: Option<Address>,
+    ) -> Vec<u8> {
+        let copies = self.copy_types(types);
+        let mut out = onto.to_vec();
+        call!(self, "GrannyMergeSingleObject", (
+            copies[&source] => Address, data.as_ptr() => Address, copies[&target] => Address, out.as_mut_ptr() => *mut u8, handler.unwrap_or(ptr::null()) => Address
+        ) -> ());
+        out
+    }
+
+    fn numbered_entries(&self) -> Vec<(u32, String, Address)> {
+        let list = unsafe { pointer(self.address("GrannyDefinedTypes").cast()) };
+        let count = call!(self, "GrannyGetDefinedTypeCount", () -> i32) as usize;
+        (0..count)
+            .map(|i| {
+                let entry = list.wrapping_add(i * 20);
+                let number = u32::from_le_bytes(unsafe { bytes(entry, 4) }.try_into().unwrap());
+                let name = unsafe { text(pointer(entry.wrapping_add(4))) };
+                (number, String::from_utf8(name.to_vec()).unwrap(), unsafe {
+                    pointer(entry.wrapping_add(12))
+                })
+            })
+            .collect()
+    }
+
+    pub fn numbered_types(&self) -> Vec<(u32, String)> {
+        self.numbered_entries()
+            .into_iter()
+            .map(|(number, name, _)| (number, name))
+            .collect()
+    }
+
+    pub fn numbered_type(&self, number: u32) -> Address {
+        self.numbered_entries()
+            .into_iter()
+            .find(|entry| entry.0 == number)
+            .unwrap()
+            .2
+    }
+
+    pub fn empty(&self, of: Address, size: usize) -> Vec<u8> {
+        let mut out = vec![0xee; size];
+        let len = call!(self, "GrannyMakeEmptyDataTypeObject", (of => Address, out.as_mut_ptr() => *mut u8) -> u64);
+        assert_eq!(len as usize, size);
+        out
+    }
+
+    pub fn reverse(&self, of: Address, count: i32, data: &[u8]) -> Vec<u8> {
+        let mut out = data.to_vec();
+        call!(self, "GrannyReverseTypeArray", (of => Address, count => i32, out.as_mut_ptr() => *mut u8) -> ());
+        out
+    }
+
+    /// How far into a struct the member is.
+    pub fn find(&self, of: Address, name: &str) -> Option<usize> {
+        let name = CString::new(name).unwrap();
+        let base = 0x1000 as Address;
+        let mut found = Variant {
+            of: ptr::null(),
+            object: ptr::null(),
+        };
+        call!(self, "GrannyFindMatchingMember", (of => Address, base => Address, name.as_ptr() => *const c_char, &mut found => *mut Variant) -> bool)
+            .then(|| found.object as usize - base as usize)
+    }
+
+    /// Changes the type as well.
+    pub fn remove(&self, of: Address, data: &[u8], name: &str) -> Option<Vec<u8>> {
+        let name = CString::new(name).unwrap();
+        // It moves too many bytes, so it needs room after the end.
+        let mut out = data.to_vec();
+        out.resize(data.len() * 2, 0);
+        call!(self, "GrannyRemoveMember", (of => Address, out.as_mut_ptr() => *mut u8, name.as_ptr() => *const c_char) -> bool)
+            .then_some(out)
+    }
+
+    /// The object of the test that builds one.
+    pub fn build_object(&self) -> Variant {
+        let float = self.exported_type("GrannyReal32Type");
+        let numbers: Address = Vec::leak((1..=12u8).collect()).as_ptr();
+        let strings = call!(self, "GrannyNewStringTable", () -> Address);
+        let builder = call!(self, "GrannyBeginVariant", (strings => Address) -> Address);
+        call!(self, "GrannyAddIntegerMember", (builder => Address, c"Whole".as_ptr() => *const c_char, -5 => i32) -> ());
+        call!(self, "GrannyAddUnsignedIntegerMember", (builder => Address, c"Word".as_ptr() => *const c_char, 0xffff_fff0 => u32) -> ());
+        call!(self, "GrannyAddScalarMember", (builder => Address, c"Part".as_ptr() => *const c_char, 1.25 => f32) -> ());
+        let (many, parts) = ([1i32, -2, 3], [0.5f32, -0.5]);
+        call!(self, "GrannyAddIntegerArrayMember", (builder => Address, c"Many".as_ptr() => *const c_char, 3 => i32, many.as_ptr() => *const i32) -> ());
+        call!(self, "GrannyAddScalarArrayMember", (builder => Address, c"Parts".as_ptr() => *const c_char, 2 => i32, parts.as_ptr() => *const f32) -> ());
+        call!(self, "GrannyAddStringMember", (builder => Address, c"Text".as_ptr() => *const c_char, c"some text".as_ptr() => *const c_char) -> ());
+        call!(self, "GrannyAddReferenceMember", (builder => Address, c"One".as_ptr() => *const c_char, float => Address, numbers => Address) -> ());
+        call!(self, "GrannyAddDynamicArrayMember", (builder => Address, c"List".as_ptr() => *const c_char, 3 => i32, float => Address, numbers => Address) -> ());
+        let mut made = Variant {
+            of: ptr::null(),
+            object: ptr::null(),
+        };
+        let sizes = [
+            call!(self, "GrannyGetResultingVariantTypeSize", (builder => Address) -> i32),
+            call!(self, "GrannyGetResultingVariantObjectSize", (builder => Address) -> i32),
+        ];
+        assert_eq!(sizes, [9 * 44, 4 + 4 + 4 + 12 + 8 + 8 + 8 + 12]);
+        call!(self, "GrannyEndVariant", (builder => Address, &mut made.of => *mut Address, &mut made.object => *mut Address) -> Address);
+        made
     }
 
     pub fn type_size(&self, of: Address) -> usize {
