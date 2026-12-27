@@ -2,6 +2,7 @@
 
 pub mod bitknit;
 mod lz;
+pub mod oodle0;
 pub mod oodle1;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -48,7 +49,7 @@ impl Compression {
         }
         match self {
             Self::None => data.get(..size).map(<[u8]>::to_vec),
-            Self::Oodle0 => None,
+            Self::Oodle0 => oodle0::decompress(data, size, stops, big_endian),
             Self::Oodle1 => oodle1::decompress(data, size, stops, big_endian),
             Self::BitKnit => bitknit::decompress_parts(data, size, stops),
             Self::BitKnit2 => bitknit::decompress(data, size),

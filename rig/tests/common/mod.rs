@@ -1,5 +1,10 @@
 #![allow(dead_code)]
 
+use trove_rig::Platform;
+
+#[cfg(windows)]
+pub mod original;
+
 use std::path::{Path, PathBuf};
 use std::{env, fs};
 
