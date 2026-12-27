@@ -1,7 +1,7 @@
 schema_version = "1.0.0"
 
 id = "trove_rig"
-version = "0.1.0"
+version = "0.2.0"
 name = "Trove-RIG"
 tagline = "Import and export Granny 3D models and animations"
 maintainer = "Aallyn"
