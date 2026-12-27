@@ -23,6 +23,9 @@ impl Extra {
             chosen: Default::default(),
             keep: false,
         };
-        layout.apply_to(object.tree(), of, at).map(Self).map(Some)
+        let mut file = layout.apply_to(object.tree(), of, at)?;
+        // The tag is about the file it comes from.
+        file.type_tag = 0;
+        Ok(Some(Self(file)))
     }
 }

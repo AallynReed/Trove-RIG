@@ -24,6 +24,14 @@ pub fn files() -> Vec<PathBuf> {
     found
 }
 
+pub fn files_with(extension: &str) -> Vec<PathBuf> {
+    let fits = |path: &PathBuf| {
+        let own = path.extension();
+        own.is_some_and(|own| own.eq_ignore_ascii_case(extension))
+    };
+    files().into_iter().filter(fits).collect()
+}
+
 fn collect(folder: &Path, found: &mut Vec<PathBuf>) {
     for entry in fs::read_dir(folder).unwrap() {
         let path = entry.unwrap().path();

@@ -1,6 +1,6 @@
 //! Fills the members of a struct by their names.
 
-use super::{Builder, POINTER, after};
+use super::{Builder, Made, POINTER, after};
 use crate::curve::Curve;
 use crate::error::FileError;
 use crate::extra::Extra;
@@ -44,6 +44,13 @@ impl<'a> Fill<'a> {
         let (member, offset) = found.unwrap_or_else(|| panic!("no member {name}"));
         assert!(kinds.contains(&member.kind), "{name} is {:?}", member.kind);
         (member, after(self.at, offset))
+    }
+
+    /// The bytes of a single number of this kind.
+    pub fn put(&mut self, name: &str, kind: Kind, bytes: &[u8]) -> &mut Self {
+        let (_, at) = self.find(name, &[kind]);
+        self.out.put(at, bytes);
+        self
     }
 
     pub fn integer(&mut self, name: &str, value: i32) -> &mut Self {
@@ -180,6 +187,12 @@ impl<'a> Fill<'a> {
         Ok(self)
     }
 
+    pub fn variant(&mut self, name: &str, made: Made) -> &mut Self {
+        let (_, at) = self.find(name, &[Kind::Variant]);
+        self.out.variant(self.types, at, made);
+        self
+    }
+
     pub fn extra(&mut self, name: &str, extra: &Option<Extra>) -> &mut Self {
         let (_, at) = self.find(name, &[Kind::Variant]);
         if let Some(Extra(file)) = extra {
@@ -200,6 +213,15 @@ impl<'a> Fill<'a> {
             self.count(after(at, POINTER), rows.len(), list);
         }
         self
+    }
+
+    /// Makes a struct that this one refers to, and goes into it.
+    pub fn part(&mut self, name: &str) -> Fill<'_> {
+        let (member, at) = self.find(name, &[Kind::Reference]);
+        let of = member.of.expect("a reference has a type");
+        let to = self.out.room(self.types.size(of, POINTER));
+        self.out.point(at, to);
+        Fill::new(self.out, self.types, of, to)
     }
 
     /// Goes into a struct that is part of this one.
