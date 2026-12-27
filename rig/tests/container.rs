@@ -239,18 +239,14 @@ fn looks_up_texts_in_a_database() {
         let other = Strings::new(vec![b"other".to_vec()]);
         assert!(Tree::new(&file).with_strings(&other).is_err());
 
-        let low = match platform.big_endian {
-            true => platform.pointer_size - 4,
-            false => 0,
-        };
         let root = file.root.offset as usize;
-        file.sections[0].data[root + low] = 1;
+        file.sections[0].data[root] = 1;
         file.sections[0]
             .pointers
             .retain(|pointer| pointer.from as usize != root);
         assert!(Tree::new(&file).root().unwrap().text("Name").is_err());
         for (number, text) in [(0, Some("first")), (1, Some("second")), (2, None)] {
-            file.sections[0].data[root + low] = number;
+            file.sections[0].data[root] = number;
             let tree = Tree::new(&file).with_strings(&strings).unwrap();
             let found = tree.root().unwrap().text("first");
             assert_eq!(found.ok().flatten().as_deref(), text);
