@@ -1,5 +1,5 @@
 [workspace]
-members = ["editor", "rig"]
+members = ["cli", "editor", "rig"]
 resolver = "3"
 
 [profile.dev]
