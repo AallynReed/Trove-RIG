@@ -1,6 +1,7 @@
 //! Curves: how a position, an orientation, a scale or some other numbers change during an animation.
 
 pub mod bspline;
+pub mod fit;
 mod pack;
 
 use crate::build::{Builder, Made, POINTER, after};
@@ -551,8 +552,39 @@ impl Curve {
         (index as usize, round as f32 * at.duration)
     }
 
+    fn times(&self) -> Vec<f32> {
+        (0..self.knots.len())
+            .map(|index| self.knot(index))
+            .collect()
+    }
+
+    /// How many bytes the original needs for this curve on a 64-bit machine.
+    pub fn memory(&self) -> usize {
+        let (knots, all) = (self.knots.len(), self.controls.len());
+        let number = self.format.stored().number_size().unwrap_or(4);
+        let arrays = match self.format {
+            Identity => vec![4],
+            Keyframes32f | Constant32f => vec![16, all * 4],
+            D3Constant32f => vec![16],
+            D4Constant32f => vec![20],
+            K32fC32f => vec![28, knots * 4, all * 4],
+            K16uC16u | K8uC8u => vec![28, self.dimension * 8, (knots + all) * number],
+            D4K16uC15u | D4K8uC7u => vec![20, knots * 4 * number],
+            D9I1K16uC16u | D9I1K8uC8u => vec![24, knots * 2 * number],
+            D3K16uC16u | D3K8uC8u | D9I3K16uC16u | D9I3K8uC8u => vec![40, knots * 4 * number],
+            D3I1K32fC32f | D3I1K16uC16u | D3I1K8uC8u => vec![40, knots * 2 * number],
+        };
+        let end = |end: usize, size: usize| end.next_multiple_of(4) + size;
+        arrays.into_iter().fold(16, end).next_multiple_of(4)
+    }
+
     /// Fills `out`, which has room for `dimension` numbers.
     pub fn sample(&self, at: &Moment, out: &mut [f32]) {
+        self.sample_near(self.find_knot(at.time), at, self.dimension == 4, out);
+    }
+
+    /// The same if `next` is known to be the first knot after the time.
+    fn sample_near(&self, next: usize, at: &Moment, normalize: bool, out: &mut [f32]) {
         assert_eq!(out.len(), self.dimension);
         if self.is_identity() {
             return identity(out);
@@ -564,7 +596,7 @@ impl Curve {
             return out.copy_from_slice(self.control(0));
         }
 
-        let (degree, next) = (self.degree as isize, self.find_knot(at.time) as isize);
+        let (degree, next) = (self.degree as isize, next as isize);
         let mut knots = [0.0; 2 * MAX_DEGREE];
         let knots = &mut knots[..2 * self.degree];
         for (knot, index) in knots.iter_mut().zip(next - degree..) {
@@ -584,10 +616,9 @@ impl Curve {
         let wrapped = (next - degree..=next).map(|index| self.control(self.wrap(index, at).0));
         let mut controls: Vec<f32> = wrapped.flatten().copied().collect();
         // Within the curve the controls are close to one another already.
-        if self.dimension == 4 && (next < degree || ends) {
+        if normalize && self.dimension == 4 && (next < degree || ends) {
             bspline::align_quaternions(controls.as_chunks_mut().0);
         }
-        let normalize = self.dimension == 4;
         bspline::sample(self.degree, knots, &controls, normalize, at.time, out);
     }
 }

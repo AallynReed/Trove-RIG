@@ -5,7 +5,7 @@ pub const MAX_DEGREE: usize = 3;
 
 /// How much each of the last `degree + 1` controls counts at `t`. `knots` has the `degree` knots before `t` and as
 /// many after it; a curve of degree 0 needs none.
-fn weights(degree: usize, knots: &[f32], t: f32) -> [f32; 4] {
+pub(super) fn weights(degree: usize, knots: &[f32], t: f32) -> [f32; 4] {
     // Where two knots are the same, the original divides by zero. Here the curve stays where it was.
     let part = |from: usize, to: usize| match knots[to] - knots[from] {
         0.0 => 0.0,
