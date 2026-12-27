@@ -20,10 +20,11 @@ fn collect(folder: &Path, found: &mut Vec<PathBuf>) {
         let path = entry.unwrap().path();
         if path.is_dir() {
             collect(&path, found);
-        } else if path
-            .extension()
-            .is_some_and(|e| e.eq_ignore_ascii_case("gr2") || e.eq_ignore_ascii_case("gsf"))
-        {
+        } else if path.extension().is_some_and(|e| {
+            ["gr2", "gsf", "gsd"]
+                .iter()
+                .any(|k| e.eq_ignore_ascii_case(k))
+        }) {
             found.push(path);
         }
     }

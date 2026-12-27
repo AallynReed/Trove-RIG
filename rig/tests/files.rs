@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use std::{env, fs};
 
 use trove_rig::tree::Type;
-use trove_rig::{File, FileError, Kind, Limits, Place, Tree, checksum};
+use trove_rig::{File, FileError, Kind, Limits, Place, Strings, Tree, checksum};
 
 mod common;
 
@@ -44,8 +44,8 @@ impl Walk<'_> {
                     continue;
                 }
                 Kind::Text => {
-                    if let Some(text) = target(0) {
-                        self.tree.text(text)?;
+                    if self.tree.file().string_database_checksum == 0 || target(0).is_some() {
+                        self.tree.text(start)?;
                     }
                     continue;
                 }
@@ -130,4 +130,57 @@ fn unpacks_sections_like_another_reader() {
     }
     println!("{same} sections are the same");
     assert!(same > 0);
+}
+
+/// Files with a string database have the same names as the files they were made from.
+#[test]
+#[ignore = "needs GRANNY_FILES with the string_table tutorial"]
+fn looks_up_names_in_a_database() {
+    let paths = common::files();
+    let read = |name: &str| {
+        let path = paths
+            .iter()
+            .find(|path| path.file_name().unwrap() == name)
+            .unwrap();
+        File::read(&fs::read(path).unwrap(), Limits::default()).unwrap()
+    };
+    let strings = Strings::read(&read("database.gsd")).unwrap();
+    assert_eq!(strings, Strings::new(strings.texts.clone()));
+    let mut count = 0;
+    for name in ["gryphon", "pixo_run"] {
+        let (packed, source) = (
+            read(&format!("{name}_remap.gr2")),
+            read(&format!("{name}.gr2")),
+        );
+        assert!(names(&Tree::new(&packed)).is_err());
+        let found = names(&Tree::new(&packed).with_strings(&strings).unwrap()).unwrap();
+        assert!(found.iter().all(|name| name.is_some()));
+        count += found.len();
+        assert_eq!(found, names(&Tree::new(&source)).unwrap());
+    }
+    println!("{count} names");
+    assert!(count > 50);
+}
+
+fn names(tree: &Tree) -> Result<Vec<Option<String>>, FileError> {
+    let root = tree.root()?;
+    let mut names = Vec::new();
+    for (list, inner) in [
+        ("Models", None),
+        ("Meshes", None),
+        ("Skeletons", Some("Bones")),
+        ("TrackGroups", Some("TransformTracks")),
+        ("Animations", None),
+    ] {
+        for item in root.list(list)?.iter() {
+            let item = item?;
+            names.push(item.text("Name")?);
+            if let Some(inner) = inner {
+                for part in item.list(inner)?.iter() {
+                    names.push(part?.text("Name")?);
+                }
+            }
+        }
+    }
+    Ok(names)
 }

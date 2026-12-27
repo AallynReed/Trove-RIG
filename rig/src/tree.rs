@@ -7,6 +7,7 @@ use std::rc::Rc;
 
 use crate::error::{FileError, damaged};
 use crate::file::{File, Place, swap};
+use crate::strings::Strings;
 
 const MAX_NESTING: usize = 16;
 /// Paid for each entry of a list or type, because even a one-byte struct can turn into something large.
@@ -18,6 +19,7 @@ pub struct Tree<'a> {
     targets: Vec<Vec<(u32, Place)>>,
     types: RefCell<HashMap<Place, Rc<Type>>>,
     budget: Cell<usize>,
+    strings: Option<&'a Strings>,
 }
 
 impl<'a> Tree<'a> {
@@ -41,7 +43,28 @@ impl<'a> Tree<'a> {
             targets: targets.collect(),
             types: RefCell::default(),
             budget: Cell::new(budget),
+            strings: None,
         }
+    }
+
+    /// For a file that keeps its texts in a database.
+    pub fn with_strings(mut self, strings: &'a Strings) -> Result<Self, FileError> {
+        if strings.checksum != self.file.string_database_checksum {
+            return damaged("it belongs to another string database");
+        }
+        self.strings = Some(strings);
+        self.types.get_mut().clear();
+        Ok(self)
+    }
+
+    /// The number that stands for a text in a file with a string database.
+    fn text_number(&self, at: Place) -> Result<u64, FileError> {
+        let bytes = self.bytes(at, self.file.platform.pointer_size)?;
+        let words = bytes.chunks(4).map(|word| u64::from(u32_at(word, 0)));
+        Ok(match self.file.platform.big_endian {
+            true => words.fold(0, |number, word| number << 32 | word),
+            false => words.rev().fold(0, |number, word| number << 32 | word),
+        })
     }
 
     pub fn file(&self) -> &'a File {
@@ -88,8 +111,26 @@ impl<'a> Tree<'a> {
         (!section.data.is_empty()).then_some(to)
     }
 
-    /// The bytes of a text, without the 0 at its end.
-    pub fn text(&self, at: Place) -> Result<&'a [u8], FileError> {
+    /// The text that the pointer at `at` leads to, without the 0 at its end.
+    pub fn text(&self, at: Place) -> Result<Option<&'a [u8]>, FileError> {
+        let Some(strings) = self.strings else {
+            // The checksum alone says nothing: some files have rubbish there.
+            let to = self.target(at);
+            if to.is_none() && self.file.string_database_checksum != 0 && self.text_number(at)? != 0
+            {
+                return damaged("its texts are in a string database");
+            }
+            return to.map(|to| self.characters(to)).transpose();
+        };
+        let number = self.text_number(at)?;
+        let text = usize::try_from(number).ok();
+        match text.and_then(|number| strings.texts.get(number)) {
+            Some(text) => Ok(Some(text)),
+            None => damaged(format!("the string database has no text {number}")),
+        }
+    }
+
+    fn characters(&self, at: Place) -> Result<&'a [u8], FileError> {
         let section = self.file.sections.get(at.section as usize);
         let rest = section.and_then(|section| section.data.get(at.offset as usize..));
         match rest.and_then(|rest| rest.iter().position(|&b| b == 0)) {
@@ -127,10 +168,12 @@ impl<'a> Tree<'a> {
             let Some(kind) = Kind::from_code(code) else {
                 return damaged(format!("unknown field type {code}"));
             };
-            let name = match self.target(moved(at, 4)?) {
-                Some(name) => Some(String::from_utf8_lossy(self.text(name)?).into_owned()),
-                None => None,
+            let name = moved(at, 4)?;
+            let name = match self.strings.is_some() || self.target(name).is_some() {
+                true => self.text(name)?,
+                false => None,
             };
+            let name = name.map(|name| String::from_utf8_lossy(name).into_owned());
             let shown = name.as_deref().unwrap_or("a field");
             let of = self.target(moved(at, 4 + pointer)?);
             let numbers: [u32; 4] = array::from_fn(|i| u32_at(entry, 4 + 2 * pointer + i * 4));
@@ -415,6 +458,12 @@ impl<'a> Object<'a> {
 
     fn field(&self, name: &str, kinds: &[Kind]) -> Result<Option<(&Field, &'a [u8])>, FileError> {
         self.tree.charge(self.of.fields.len())?;
+        if self.tree.strings.is_none()
+            && self.tree.file.string_database_checksum != 0
+            && self.of.fields.iter().any(|field| field.name.is_none())
+        {
+            return damaged("its names are in a string database");
+        }
         let named = |field: &&Field| {
             let own = field.name.as_deref();
             own.is_some_and(|own| own.eq_ignore_ascii_case(name))
@@ -437,11 +486,22 @@ impl<'a> Object<'a> {
         let Some((field, _)) = self.field(name, &[Kind::Text])? else {
             return Ok(None);
         };
-        let Some(at) = self.tree.target(self.inside(field)?) else {
-            return Ok(None);
-        };
-        let text = self.tree.text(at)?;
-        Ok(Some(String::from_utf8_lossy(text).into_owned()))
+        let text = self.tree.text(self.inside(field)?)?;
+        Ok(text.map(|text| String::from_utf8_lossy(text).into_owned()))
+    }
+
+    /// A list of texts. One that is missing reads as empty.
+    pub fn texts(&self, name: &str) -> Result<Vec<Vec<u8>>, FileError> {
+        let list = self.list(name)?;
+        let single = matches!(&*list.of.fields, [field] if field.kind == Kind::Text);
+        if !list.is_empty() && (!single || list.references) {
+            return damaged(format!("{name} is no list of texts"));
+        }
+        let texts = (0..list.len()).map(|i| {
+            let text = self.tree.text(moved(list.at, i * list.step())?)?;
+            Ok(text.unwrap_or_default().to_vec())
+        });
+        texts.collect()
     }
 
     pub fn integer(&self, name: &str) -> Result<i32, FileError> {

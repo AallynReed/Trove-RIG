@@ -1,5 +1,5 @@
 use trove_rig::compression::Compression;
-use trove_rig::{File, FileError, Limits, Platform, Tree, checksum};
+use trove_rig::{File, FileError, Limits, Platform, Strings, Tree, checksum};
 
 const INLINE: u32 = 1;
 const ARRAY: u32 = 3;
@@ -170,7 +170,7 @@ fn build(magic: &[u8; 16], platform: Platform, version: u32) -> Vec<u8> {
         b.word(value);
     }
     if version > 6 {
-        for value in [15, 0, 0, 0] {
+        for value in [0; 4] {
             b.word(value);
         }
     }
@@ -203,8 +203,7 @@ fn reads_files_of_every_platform() {
             assert_eq!((file.platform, file.version), (platform, version));
             assert_eq!(file.type_tag, 0x8000_0039);
             assert_eq!(file.extra_tags, [11, 12, 13, 14]);
-            let database = if version == 6 { 0 } else { 15 };
-            assert_eq!(file.string_database_checksum, database);
+            assert_eq!(file.string_database_checksum, 0);
             assert_eq!(file.sections[0].compression, Compression::None);
 
             let tree = Tree::new(&file);
@@ -221,6 +220,40 @@ fn reads_files_of_every_platform() {
             let inside = items[1].object("Inside").unwrap().unwrap();
             assert_eq!(inside.integer("Pair").unwrap(), 300);
             assert_eq!(root.integer("Missing").unwrap(), 0);
+        }
+    }
+}
+
+#[test]
+fn looks_up_texts_in_a_database() {
+    let strings = Strings::new(vec![b"first".to_vec(), b"second".to_vec()]);
+    for (magic, platform) in PLATFORMS {
+        let mut data = build(&magic, platform, 7);
+        let sum = strings.checksum;
+        data[88..92].copy_from_slice(&match platform.big_endian {
+            true => sum.to_be_bytes(),
+            false => sum.to_le_bytes(),
+        });
+        let mut file = File::read(&data, Limits::default()).unwrap();
+        assert_eq!(file.string_database_checksum, sum);
+        let other = Strings::new(vec![b"other".to_vec()]);
+        assert!(Tree::new(&file).with_strings(&other).is_err());
+
+        let low = match platform.big_endian {
+            true => platform.pointer_size - 4,
+            false => 0,
+        };
+        let root = file.root.offset as usize;
+        file.sections[0].data[root + low] = 1;
+        file.sections[0]
+            .pointers
+            .retain(|pointer| pointer.from as usize != root);
+        assert!(Tree::new(&file).root().unwrap().text("Name").is_err());
+        for (number, text) in [(0, Some("first")), (1, Some("second")), (2, None)] {
+            file.sections[0].data[root + low] = number;
+            let tree = Tree::new(&file).with_strings(&strings).unwrap();
+            let found = tree.root().unwrap().text("first");
+            assert_eq!(found.ok().flatten().as_deref(), text);
         }
     }
 }
