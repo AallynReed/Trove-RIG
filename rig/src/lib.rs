@@ -23,6 +23,7 @@ pub mod names;
 pub mod player;
 pub mod pose;
 pub mod quaternion;
+pub mod ray;
 pub mod retarget;
 pub mod rows;
 pub mod scene;
