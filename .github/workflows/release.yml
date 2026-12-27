@@ -68,7 +68,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
-          sha256sum -- *-setup.exe *.deb *.rpm *.pkg.tar.zst > SHA256SUMS.txt
+          sha256sum -- *-setup.exe *.deb *.rpm *.pkg.tar.zst *.zip > SHA256SUMS.txt
           cat SHA256SUMS.txt
-          gh release create "$GITHUB_REF_NAME" *-setup.exe *.deb *.rpm *.pkg.tar.zst SHA256SUMS.txt \
+          gh release create "$GITHUB_REF_NAME" *-setup.exe *.deb *.rpm *.pkg.tar.zst *.zip SHA256SUMS.txt \
             --draft --verify-tag --notes-file "repo/packaging/notes/${GITHUB_REF_NAME#v}.md" --title "Trove-RIG ${GITHUB_REF_NAME#v}"

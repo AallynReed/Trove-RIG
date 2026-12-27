@@ -75,6 +75,9 @@ jobs:
           for kind in deb rpm archlinux; do
             "$RUNNER_TEMP/nfpm/nfpm" package --config packaging/linux/nfpm.yaml --packager "$kind" --target dist/
           done
+          version="$(sed -n 's/^version = "\(.*\)"/\1/p' blender/trove_rig/blender_manifest.toml)"
+          python3 -m compileall -q -f blender/trove_rig && rm -r blender/trove_rig/__pycache__
+          (cd blender/trove_rig && zip -r "$GITHUB_WORKSPACE/dist/trove-rig-blender-$version.zip" .)
           ls -l dist
 
       - name: Install and start
